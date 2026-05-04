@@ -1,0 +1,184 @@
+---
+title: "Quad-channel protocol: stdin, stdout, stderr, argv"
+description: "Quine's four communication channels: mission via argv, material via stdin, deliverables via stdout, and diagnostics via stderr — one role each."
+---
+
+Quine uses four channels to communicate between the caller and the agent. These are the same channels every Unix process has — `argv`, `stdin`, `stdout`, and `stderr` — but Quine assigns each a specific semantic role in the agent protocol. The assignment is explicit in the source: the comment at `cmd/quine/main.go:59` names it the Quad-Channel Protocol.
+
+```go
+// cmd/quine/main.go
+//
+// The Quad-Channel Protocol:
+//   - argv:   Intent/Mission (code segment, immutable)
+//   - stdin:  Material (data stream to process)
+//   - stdout: Deliverable (pure output)
+//   - stderr: Failure gradient (post-mortem)
+```
+
+## The four channels
+
+### argv — mission
+
+The positional arguments after any flags become the agent's mission. The mission is immutable: it does not change during the agent's lifetime and survives `exec` across context resets via the `QUINE_ORIGINAL_INTENT` environment variable.
+
+```bash
+quine "Write a haiku about recursion"
+#      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+#      This entire string is the mission
+```
+
+Multiple words are joined with spaces:
+
+```go
+// cmd/quine/main.go
+mission = strings.Join(flag.Args(), " ")
+```
+
+When an agent replaces itself via `exec`, the mission is preserved:
+
+```go
+// cmd/quine/main.go
+if cfg.OriginalIntent != "" {
+    // Post-exec: mission preserved via environment
+    mission = cfg.OriginalIntent
+}
+```
+
+### stdin — material
+
+Standard input carries the material the agent should process. How Quine handles `stdin` depends on whether it is connected to a terminal or a pipe, and whether the `-b` flag is set.
+
+**TTY (no pipe):** When `stdin` is a terminal, there is no material. The agent receives the string `"Begin."` as its initial user message and starts immediately.
+
+```go
+// cmd/quine/main.go
+if (stat.Mode() & os.ModeCharDevice) != 0 {
+    return "Begin.", nil
+}
+```
+
+**Piped text (default mode):** When `stdin` is a pipe, the material is not buffered into memory. Instead, the agent is told that material is available on file descriptor 3 — a side channel the runtime wires through so the agent's shell commands can read it without the runtime consuming it first.
+
+```go
+// cmd/quine/main.go
+return "Input is piped as material on `fd 3`. This is the quine process stdin: " +
+    "it may behave like a finite batch or an open stream. Reads consume data, " +
+    "so later calls see only the unread remainder. Partial reads or redirects " +
+    "from `fd 3` can leave later steps with only a truncated remainder. " +
+    "It is available in `sh` via `cat <&3` or `cat /dev/fd/3`.", nil
+```
+
+Inside a shell command the agent calls via the `sh` tool, the material is readable as:
+
+```bash
+# Read all piped material
+cat <&3
+
+# Or equivalently
+cat /dev/fd/3
+```
+
+**Piped binary (`-b` flag):** When the `-b` flag is set, Quine reads all of `stdin` into memory and saves it to a file under `QUINE_DATA_DIR`. The agent receives a message giving the path.
+
+```bash
+cat image.png | quine -b "Describe this image"
+```
+
+```go
+// cmd/quine/main.go
+binaryPath := filepath.Join(cfg.DataDir, fmt.Sprintf("stdin-%s.bin", cfg.SessionID))
+os.WriteFile(binaryPath, allData, 0o644)
+return fmt.Sprintf("User sent a binary file at %s", binaryPath), nil
+```
+
+### stdout — deliverable
+
+Standard output carries the agent's deliverable — the pure result of the task. The runtime itself writes nothing to `stdout`. All output on this channel comes exclusively from shell commands executed by the agent via the `sh` tool, specifically commands that write to `/dev/stdout` or `fd 4`.
+
+The agent does not pass a `stdout` string to the `exit` tool. The comment in `internal/tools/exit.go` makes this explicit:
+
+```go
+// internal/tools/exit.go
+// Note: stdout is NOT included here. All stdout output should be written
+// via sh commands (e.g., echo "result" > /dev/stdout). This separation
+// ensures binary output is not polluted by text from exit.
+```
+
+This design means a `quine` invocation can produce binary output — images, compiled binaries, archives — without corruption from the runtime.
+
+### stderr — diagnostics
+
+Standard error is reserved for failure signals. The runtime writes to `stderr` only when something goes wrong — authentication failures, LLM errors, forced shutdown messages. When the agent calls `exit` with `status="failure"`, the `stderr` field of the exit request is written to this channel.
+
+```go
+// internal/tools/exit.go
+var ErrSuccessWithStderr = errors.New(
+    "success exit must not include stderr — stderr is only for failure. " +
+    "If the task failed, use status=\"failure\"")
+
+var ErrFailureWithoutReason = errors.New(
+    "failure exit must include a reason in stderr")
+```
+
+The runtime enforces this at the protocol level: a `status="success"` exit that includes a `stderr` value is rejected and returned to the agent as a validation error.
+
+Operational logs (timing, model calls, tool calls) go to a dedicated log file at `QUINE_DATA_DIR/<session-id>.log`, keeping `stderr` clean for semantic failure signals only.
+
+## The fd 3 side channel
+
+The runtime wires the process's real `stdin` through to the `sh` executor as file descriptor 3. This lets shell commands access piped material without the runtime consuming it:
+
+```go
+// internal/runtime/runtime.go
+// Wire the process's real stdin/stdout to the sh executor so that
+// commands can use runtime side channels:
+// fd 3 = material stdin, fd 4 = deliverable stdout, fd 5 = failure stderr.
+r.sh.Stdin = os.Stdin
+r.sh.Stdout = r.stdout
+r.sh.Stderr = r.stderr
+```
+
+The agent reads from it in shell:
+
+```bash
+# Consume all material
+data=$(cat <&3)
+
+# Process material line by line
+while IFS= read -r line <&3; do
+  echo "processing: $line"
+done
+
+# Pass material to a tool
+cat <&3 | jq '.key'
+```
+
+<Warning>
+Reads from `fd 3` are destructive. Once bytes are consumed, they are gone for subsequent reads. If an agent reads partial material in one `sh` call, later calls see only the remainder.
+</Warning>
+
+## Usage flags
+
+```text
+usage: quine [-b] <mission>
+       echo <text> | quine <mission>
+       cat file.bin | quine -b <mission>
+
+flags:
+  -b    treat stdin as binary (save to file instead of streaming)
+```
+
+| Mode | Flag | stdin handling |
+|---|---|---|
+| No input | — | `stdin` is a TTY; material = `"Begin."` |
+| Text stream | — | material available on `fd 3` via pipe |
+| Binary input | `-b` | stdin read fully, saved to `QUINE_DATA_DIR/stdin-<session>.bin` |
+
+<CardGroup cols={2}>
+  <Card title="POSIX process model" icon="microchip" href="/concepts/posix-process-model">
+    How each agent maps to a real OS process with PID, streams, and lifecycle.
+  </Card>
+  <Card title="Tape logs" icon="tape" href="/concepts/tape-and-replay">
+    How every message on every channel is recorded to an append-only JSONL tape.
+  </Card>
+</CardGroup>

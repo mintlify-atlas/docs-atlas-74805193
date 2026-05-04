@@ -1,0 +1,216 @@
+---
+title: "Environment variables reference for Quine"
+description: "Complete reference for all QUINE_* environment variables, including required runtime identity, optional limits, workspace settings, and budget policies."
+---
+
+Quine has no config files, no flags, and no magic. Every aspect of runtime behavior — model identity, API credentials, physics limits, workspace isolation, and budget policies — is controlled by environment variables. This is intentional: environment variables are composable, scriptable, inheritable across `fork` and `exec` boundaries, and inspectable with standard Unix tools. The design principle is stated plainly in the source: *"Everything is an environment variable."*
+
+## Using a .env file
+
+The recommended way to configure Quine is to copy `.env.example` to `.env`, fill in your values, and source it before running.
+
+```bash
+cp .env.example .env
+# Edit .env — set your model, API type, base URL, and key
+source .env
+quine "Your mission here"
+```
+
+<Note>
+Every line in your `.env` must start with `export`. When you run `source .env`, the shell only exports variables to child processes if `export` is present. Without it, `QUINE_*` variables are set in the current shell but not inherited by the `quine` process or any agents it spawns.
+</Note>
+
+A minimal `.env` for Anthropic Claude looks like this:
+
+```bash
+export QUINE_MODEL_ID=claude-sonnet-4-5-20250929
+export QUINE_API_TYPE=anthropic
+export QUINE_API_BASE=https://api.anthropic.com
+export QUINE_API_KEY=sk-your-key-here
+```
+
+---
+
+## Group 1: Required runtime identity
+
+All four variables are required. `config.Load()` returns an error and the process exits with code 2 if any is missing.
+
+<ParamField path="QUINE_MODEL_ID" type="string" required>
+  The model name sent verbatim to the API. Examples: `claude-sonnet-4-5-20250929`, `gpt-4o`, `kimi-k2.5`. The exact string must match what your provider expects in the model field of each request.
+</ParamField>
+
+<ParamField path="QUINE_API_TYPE" type="string" required>
+  Wire protocol used to talk to the API. Must be one of:
+  - `openai` — OpenAI Chat Completions format
+  - `anthropic` — Anthropic Messages format
+  - `openai-responses` — OpenAI Responses API (used for Codex OAuth)
+</ParamField>
+
+<ParamField path="QUINE_API_BASE" type="string" required>
+  The base URL of your API endpoint. Examples: `https://api.anthropic.com`, `https://api.openai.com`, `https://chatgpt.com/backend-api/codex`. Do not include a trailing path segment — the provider client appends the correct path.
+</ParamField>
+
+<ParamField path="QUINE_API_KEY" type="string" required>
+  Your API key. For Codex OAuth, set this to the literal string `codex-oauth` to trigger the browser-based OAuth flow. The value is propagated verbatim to child processes via `ChildEnv()` and across `exec` boundaries via `ExecEnv()`.
+</ParamField>
+
+---
+
+## Group 2: Physics limits
+
+These four variables enforce hard resource ceilings on a running process tree. All default to `0`, which disables the limit entirely. See [Physics limits](/configuration/physics-limits) for a detailed explanation of each.
+
+<ParamField path="QUINE_MAX_DEPTH" type="integer" default="0">
+  Maximum recursion depth for nested `quine` processes. When `QUINE_DEPTH >= QUINE_MAX_DEPTH`, `config.Load()` returns `ErrDepthExceeded` and the process prints `quine: max recursion depth exceeded (N/M)` to stderr before exiting with code 1. `0` disables the check.
+</ParamField>
+
+<ParamField path="QUINE_DEPTH" type="integer" default="0">
+  The current recursion depth of this process. Set automatically by the runtime: the root invocation starts at `0`, and each child process receives `QUINE_DEPTH+1` via `ChildEnv()`. You should not set this manually.
+</ParamField>
+
+<ParamField path="QUINE_MAX_AGENTS" type="integer" default="0">
+  Maximum number of agents that may be registered simultaneously in the process tree. Enforced via a shared semaphore file under `QUINE_DATA_DIR/locks/`. `0` disables the limit.
+</ParamField>
+
+<ParamField path="QUINE_MAX_CONCURRENT" type="integer" default="0">
+  Maximum number of concurrent inference slots (active LLM calls) across the process tree. Enforced via a shared semaphore. `0` disables the limit.
+</ParamField>
+
+<ParamField path="QUINE_MAX_TURNS" type="integer" default="0">
+  Execution budget expressed as a count of `sh` tool calls. When the budget reaches zero, behavior is controlled by `QUINE_TURN_EXHAUSTION_POLICY`. `0` means unlimited.
+</ParamField>
+
+---
+
+## Group 3: Budget and prompt policies
+
+<ParamField path="QUINE_TURN_EXHAUSTION_POLICY" type="string" default="hard_fail">
+  Controls what happens when `QUINE_MAX_TURNS` is set and the execution budget is exhausted. Ignored when `QUINE_MAX_TURNS=0`.
+
+  - `hard_fail` — terminate immediately when the turn count reaches zero.
+  - `near_death_exec` — allow one final inference turn in which only an `exec` call is accepted, giving the agent a chance to restart with a fresh context window before the budget runs out.
+</ParamField>
+
+<ParamField path="QUINE_PROMPT_METAPHOR" type="string" default="off">
+  Optional overlay framing added to the system prompt.
+
+  - `off` — no framing added (default).
+  - `thermodynamic` — adds thermodynamic metaphor language to the system prompt via `ThermodynamicMetaphorEnabled()`.
+</ParamField>
+
+---
+
+## Group 4: Runtime context and paths
+
+<ParamField path="QUINE_CONTEXT_WINDOW" type="integer" default="128000">
+  Context window size in tokens. The runtime uses this value to determine when the agent is approaching context exhaustion and should consider calling `exec`. Set this to match your model's actual context window.
+</ParamField>
+
+<ParamField path="QUINE_DATA_DIR" type="string" default=".quine/">
+  Durable runtime-state root. Holds tapes (`.jsonl`), session logs, job directories, coordination lock files, and workspace overlay state. When workspace physics are enabled, `QUINE_DATA_DIR` must be located outside `QUINE_WORKSPACE_ROOT` — the runtime enforces this at startup with a hard error.
+</ParamField>
+
+<ParamField path="QUINE_CONFIG_DIR" type="string">
+  Config directory for OAuth tokens and other persistent configuration. Defaults to `~/.config/quine/`. Used when `QUINE_API_TYPE=openai-responses` with Codex OAuth. Propagated to child processes only when it is set.
+</ParamField>
+
+---
+
+## Group 5: Advanced
+
+### Escalation tier
+
+These variables configure a second, "smarter" model that the agent can escalate to when it detects a stall. All three fall back to the primary model's settings if left unset.
+
+<ParamField path="QUINE_SMART_MODEL_ID" type="string">
+  Model name for the escalation tier. When set, enables the `CanEscalate()` path. Leave empty to run in single-model mode.
+</ParamField>
+
+<ParamField path="QUINE_SMART_API_KEY" type="string">
+  API key for the smart model. Falls back to `QUINE_API_KEY` if empty.
+</ParamField>
+
+<ParamField path="QUINE_SMART_API_BASE" type="string">
+  API base URL for the smart model. Falls back to `QUINE_API_BASE` if empty.
+</ParamField>
+
+<ParamField path="QUINE_SMART_API_TYPE" type="string">
+  Wire protocol for the smart model. Falls back to `QUINE_API_TYPE` if empty.
+</ParamField>
+
+<ParamField path="QUINE_STALL_THRESHOLD" type="integer" default="5">
+  Number of consecutive turns on the same goal before the runtime emits a `STALL` warning and considers escalating to the smart model. Only meaningful when `QUINE_SMART_MODEL_ID` is set.
+</ParamField>
+
+### Reasoning and memory
+
+<ParamField path="QUINE_THINKING_BUDGET" type="string" default="high">
+  Reasoning effort level for models that expose a thinking budget (Kimi, o1, and similar reasoning models). Must be one of `off`, `low`, `medium`, or `high`. The default `high` maximises reasoning effort.
+</ParamField>
+
+<ParamField path="QUINE_ANCHOR_MEMORY" type="boolean" default="false">
+  Exposes the `mark` and `unfold` anchor-memory tools to the agent when set to `1`, `true`, `yes`, or `on`. Controls tool exposure only — the underlying memory paths are stable regardless of this setting.
+</ParamField>
+
+### Wisdom transfer
+
+<ParamField path="QUINE_WISDOM_*" type="string">
+  Any environment variable whose name starts with `QUINE_WISDOM_` is collected into the `Wisdom` map on `Config`. The key stored is the variable name with the `QUINE_WISDOM_` prefix stripped. All wisdom variables are propagated to child processes and across `exec` boundaries, giving agents a mechanism to carry learned insights through context resets.
+
+  Example:
+
+  ```bash
+  export QUINE_WISDOM_REPO_LAYOUT="src/ holds Go packages, tests/ holds test fixtures"
+  ```
+</ParamField>
+
+### Session and tape identity
+
+<ParamField path="QUINE_SESSION_ID" type="string">
+  Stable session identifier for this process and all its `exec` incarnations. Auto-generated as `YYYYMMDD-HHMMSS_<ppid>_<pid>` when not set. Preserved across `exec` via `ExecEnv()`. Each forked child generates its own value independently.
+</ParamField>
+
+<ParamField path="QUINE_TAPE_ID" type="string">
+  Identifier for the current tape (JSONL log file) under the session directory. Auto-incremented as a zero-padded 4-digit integer (`0001`, `0002`, …). A new tape is opened on each `exec`. You should not set this manually.
+</ParamField>
+
+<ParamField path="QUINE_PARENT_SESSION" type="string">
+  Session ID of the parent process. Set automatically by the runtime when spawning child agents. Used to reconstruct the process tree from tape data.
+</ParamField>
+
+<ParamField path="QUINE_ORIGINAL_INTENT" type="string">
+  The agent's original mission string. Preserved across `exec` boundaries via `ExecEnv()` so that the new process image can resume without needing `argv`. Set automatically — do not set this manually.
+</ParamField>
+
+### Shell and I/O
+
+<ParamField path="QUINE_SHELL" type="string" default="/bin/sh">
+  The shell binary used to execute `sh` tool calls. Defaults to `/bin/sh`. Override to use a different POSIX shell such as `/bin/bash` or `/bin/dash`.
+</ParamField>
+
+<ParamField path="QUINE_SH_TIMEOUT" type="integer" default="600">
+  Timeout in seconds for individual shell command executions. A `sh` call that exceeds this limit is killed and the tool returns an error.
+</ParamField>
+
+<ParamField path="QUINE_OUTPUT_TRUNCATE" type="integer" default="20480">
+  Maximum bytes of shell command output returned to the agent per tool call. Output beyond this limit is truncated. Default is 20480 bytes (20 KiB).
+</ParamField>
+
+<ParamField path="QUINE_WORK_DIR" type="string">
+  Working directory for shell command execution. Defaults to the current working directory at startup, or to `QUINE_WORKSPACE` when workspace physics are enabled.
+</ParamField>
+
+<ParamField path="QUINE_USER_AGENT" type="string">
+  Custom `User-Agent` header sent with all API requests. Propagated to child processes when set. Leave empty to use the default.
+</ParamField>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Physics limits" icon="gauge-high" href="/configuration/physics-limits">
+    Detailed guide to depth, concurrency, agent count, and turn budget limits.
+  </Card>
+  <Card title="Workspace physics" icon="layer-group" href="/configuration/workspace-physics">
+    Linux overlay filesystem isolation for per-job snapshot semantics.
+  </Card>
+</CardGroup>

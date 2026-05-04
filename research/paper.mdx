@@ -1,0 +1,76 @@
+---
+title: "Quine: LLM agents as native POSIX processes"
+description: "A summary of the Quine systems paper, its core claim that the OS process is the right abstraction for LLM agents, and how to cite the work."
+---
+
+The Quine paper makes a foundational argument: the right abstraction for a large language model agent is not a chat session, an orchestration graph, or a managed runtime built in user space — it is a **native operating system process**. Published on arXiv in 2026, the paper presents Quine as both a theoretical position and a runnable engineering artifact that tests that position against real workloads.
+
+## Core claim
+
+Most agent frameworks reimplement process-like semantics — isolation, communication, resource control, failure signaling — at the application layer, on top of the OS rather than through it. Quine inverts this bet. The operating system already provides exactly the primitives an agent runtime needs:
+
+| Agent concern | POSIX primitive |
+|---------------|-----------------|
+| Agent instance | Process (PID) |
+| Communication | `stdin` / `stdout` / `stderr` / pipes |
+| Durable state | Filesystem |
+| Judgment | Exit code |
+| Delegation | Child process (`fork`/`exec`) |
+| Scheduling | OS scheduler |
+
+By mapping LLM tool calls directly to POSIX system calls, Quine agents inherit process isolation and composition from the kernel rather than rebuilding it. The consequence is a runtime that composes with standard Unix tools, keeps failure surfaces legible, and stays close to substrate-level behavior instead of hiding it behind framework abstractions.
+
+## What the paper covers
+
+The paper formalizes the process-native agent model and evaluates it empirically. Key contributions include:
+
+- A precise mapping between agent semantics and POSIX primitives
+- The mission-first streaming architecture, where agents receive their objective via `argv` before any data arrives on `stdin`
+- The `exec`-based metamorphosis mechanism for context-length management without losing task state
+- Empirical validation on the OpenAI MRCR benchmark, where the Quine architecture achieves ≥0.996 accuracy on all test samples while a traditional baseline fails on 5 of 8
+
+<Note>
+The paper is available on arXiv at [arxiv.org/abs/2603.18030](https://arxiv.org/abs/2603.18030). The DOI is `10.48550/arXiv.2603.18030`.
+</Note>
+
+## Citation
+
+If you use Quine in research, please cite the systems paper using the following reference.
+
+**Plain reference:**
+
+Ke, Hao. "Quine: Realizing LLM Agents as Native POSIX Processes." *arXiv*, 2026. DOI: [10.48550/arXiv.2603.18030](https://doi.org/10.48550/arXiv.2603.18030)
+
+**BibTeX:**
+
+```bibtex
+@article{ke2026quine,
+  author    = {Ke, Hao},
+  title     = {Quine: Realizing {LLM} Agents as Native {POSIX} Processes},
+  journal   = {arXiv},
+  year      = {2026},
+  doi       = {10.48550/arXiv.2603.18030},
+  url       = {https://arxiv.org/abs/2603.18030},
+}
+```
+
+## Software citation
+
+The repository itself carries a `CITATION.cff` that records the preferred citation alongside a description of the project as a software artifact:
+
+```yaml
+cff-version: 1.2.0
+authors:
+  - family-names: "Ke"
+    given-names: "Hao"
+    email: "i@kehao.me"
+title: "Quine: POSIX as Physics for Emergent Artificial Life"
+version: 0.1.0
+date-released: 2026-02-09
+url: "https://github.com/kehao95/quine"
+license: GPL-2.0
+```
+
+## License note
+
+Quine is released under the GPLv2 — the same license as the Linux kernel. The choice is deliberate: the author's position is that the "physics" of AI agents, like the physics of the OS, must remain common infrastructure.

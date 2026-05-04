@@ -1,0 +1,110 @@
+---
+title: "Testing Quine: four-layer validation ladder"
+description: "Quine's four-layer validation ladder: substrate, runtime, instructional, and emergent. Each layer answers a distinct question about correctness and behavior."
+---
+
+Quine's testing stack is part of its public engineering surface. Every change must be validated against the four-layer ladder, and the canonical entrypoint for that validation is `./tests/validate.sh`. This script always prints all four layers before it runs anything, so higher layers can never silently disappear from view—even when only a lower layer is required for a given change.
+
+## The four validation layers
+
+Quine organizes correctness into four layers of increasing scope and complexity. Each layer answers a different question and requires a different kind of evidence.
+
+| Layer | Name | What it answers |
+|-------|------|-----------------|
+| 1 | `substrate` | Did deterministic internal logic break? |
+| 2 | `runtime` | Does the real binary still behave correctly under live execution? |
+| 3 | `instructional` | Can the model use the protocol correctly when the prompt names the intended primitive? |
+| 4 | `emergent` | Does the environment itself nudge the model toward the intended primitive without direct coaching? |
+
+<Note>
+Do not hand off a change after running only `go test ./...` unless the change is honestly `substrate`-only. The four-layer ladder exists so that higher layers stay visible even when they are not required for the current change.
+</Note>
+
+## Validation contract
+
+The minimum required validation depends on which layer a change touches. Every layer requires all layers below it to pass as well.
+
+| Change layer | Minimum validation |
+|--------------|--------------------|
+| `substrate` | `./tests/validate.sh --change substrate` |
+| `runtime` | `./tests/validate.sh --change runtime --runtime <test>` |
+| `instructional` | `./tests/validate.sh --change instructional --runtime <test> --instructional <scenario>` |
+| `emergent` | `./tests/validate.sh --change emergent --runtime <test> --instructional <scenario> --emergent <scenario>` |
+
+Interpretation rules:
+
+- `instructional` is where you prove explicit protocol correctness.
+- `emergent` is where you prove discoverability and physical understanding.
+- A feature is not accepted as runtime physics on model behavior evidence alone if only the instructional layer passes.
+
+## Canonical commands
+
+The following examples show the four validation invocations for each layer:
+
+```bash
+./tests/validate.sh --change substrate
+./tests/validate.sh --change runtime --runtime test_exit_success
+./tests/validate.sh --change instructional --runtime test_fd4_delivery --instructional stdin
+./tests/validate.sh --change emergent --runtime test_workspace_overlay_commit --instructional workspace-shadow --emergent workspace-shadow-emergent
+```
+
+To let the script infer the minimum required layer from the current git worktree:
+
+```bash
+./tests/validate.sh --from-git --runtime test_fd4_delivery --instructional stdin
+```
+
+<Warning>
+`--from-git` only infers the minimum required layer. It does not guess the exact runtime tests or scenarios for you—those must still be specified explicitly.
+</Warning>
+
+## Running the full validation suite
+
+<Steps>
+  <Step title="Identify the change layer">
+    Classify your change as `substrate`, `runtime`, `instructional`, or `emergent` before running anything. If you are unsure which runtime surface a change touched, consult `tests/runtime/COVERAGE_MAP.md`—the canonical inventory of runtime features mapped onto the four validation layers.
+  </Step>
+  <Step title="Run the canonical entrypoint">
+    Run `./tests/validate.sh` with the appropriate `--change` flag. The script prints all four layers before executing, making the full validation picture visible regardless of which layer is required.
+
+    ```bash
+    ./tests/validate.sh --change substrate
+    ```
+  </Step>
+  <Step title="Add runtime and model flags for higher layers">
+    For runtime and above, pass the specific test and scenario names relevant to your change:
+
+    ```bash
+    ./tests/validate.sh --change instructional \
+      --runtime test_fd4_delivery \
+      --instructional stdin
+    ```
+  </Step>
+  <Step title="Verify all required layers pass">
+    Confirm that every layer at or below your change layer shows a passing result. A passing instructional layer does not substitute for a passing emergent layer when the claim is about discoverability.
+  </Step>
+</Steps>
+
+## Test layout
+
+| Path | Role |
+|------|------|
+| `tests/validate.sh` | Unified validation dispatcher across all four layers |
+| `tests/runtime/` | Live runtime contract harness and Linux bridge helpers |
+| `tests/runtime/COVERAGE_MAP.md` | Runtime feature inventory mapped onto the four validation layers |
+| `tests/model/` | Model-facing scenario registry, runner, docs, and baselines |
+
+<CardGroup cols={2}>
+  <Card title="Substrate layer" icon="vial" href="/testing/substrate-layer">
+    Deterministic Go tests with no live API dependency.
+  </Card>
+  <Card title="Runtime layer" icon="terminal" href="/testing/runtime-layer">
+    Live binary contract tests against the real compiled binary.
+  </Card>
+  <Card title="Model layer" icon="brain" href="/testing/model-layer">
+    Instructional and emergent model-behavior acceptance tests.
+  </Card>
+  <Card title="Development workflow" icon="code-branch" href="/development/workflow">
+    How changes are classified, validated, and published.
+  </Card>
+</CardGroup>

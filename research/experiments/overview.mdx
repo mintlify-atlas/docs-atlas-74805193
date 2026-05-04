@@ -1,0 +1,52 @@
+---
+title: "Experiments: empirical exploration in Quine"
+description: "An overview of the Quine experiments directory: what each group tests, how experiments connect to the research direction, and links to specific pages."
+---
+
+The `experiments/` directory is the evidence layer of the Quine project. It is where theoretical claims get tested against real model behavior. In the project's traceability chain — `philosophy → core → evidence → track → paper → implementation` — experiments occupy the evidence position: they are the mechanism by which uncertainty is reduced and claims become defensible. An experiment that cannot name what uncertainty it reduces is treated in the project's own constitution as "just activity."
+
+Each experiment group is named with a prefix that identifies its phase (`p1`, `p3`, ...) and a short label that identifies the research context. The current experiment groups are:
+
+<CardGroup cols={2}>
+  <Card title="p1-borges" href="/research/experiments/borges-stigmergy">
+    Multi-agent stigmergy experiments set in a Library-of-Babel-style filesystem. Tests whether independent Quine agents spontaneously invent coordination mechanisms — locks, markers, territory claims, consensus protocols — using only the shared filesystem as a communication medium.
+  </Card>
+  <Card title="p3-mrcr" href="/research/experiments/mrcr-needle-retrieval">
+    Needle retrieval experiments on the OpenAI MRCR benchmark. Tests whether Quine's mission-first streaming architecture outperforms traditional full-context LLM calls on long-context ordinal retrieval tasks, from 4K to 279K tokens.
+  </Card>
+</CardGroup>
+
+## What experiments test
+
+The Quine experiments are explicitly designed to probe **model-facing physics**: the constraints and affordances that the POSIX process model places on agent behavior, and whether those constraints produce better outcomes than the alternatives. Two recurring questions across all experiment groups:
+
+1. Does the architecture enable behaviors that would be impossible or unreliable without it?
+2. Does emergent behavior arise from environmental constraints rather than explicit programming?
+
+The p1-borges stigmergy experiments test the second question directly: agents are given no instructions on *how* to coordinate, only the shared filesystem as an environment. The p3-mrcr experiments test the first question: the mission-first streaming architecture enables early exit, which is not possible when an LLM must receive the full context before generating a response.
+
+## Experiment structure
+
+Each experiment follows a consistent layout:
+
+```
+experiments/<group>/<experiment-id>/
+├── README.md          # Hypothesis, design, results
+├── prompt.md          # Agent mission template
+├── run.sh             # Reproduction script
+└── runs/
+    └── <runid>/       # Per-run artifacts: tapes, logs, outputs
+```
+
+The README is the canonical record. It states the hypothesis before the results, records the model and configuration used, and separates observed outcomes from interpretation. This separation — evidence before rhetoric — is a hard invariant in the project.
+
+## How to read an experiment
+
+The AGENTS.md constitution requires that experiments record:
+
+- **Hypothesis**: the specific uncertainty being reduced
+- **Setup**: agents, model, configuration, independent and dependent variables
+- **Result**: observed outcome with sufficient detail for reconstruction
+- **Interpretation**: what the result means for the broader claim
+
+Results are preserved in `runs/` directories alongside their tapes (`.jsonl` session logs) so that any run can be audited or replayed. Claims in the README should link to the run artifacts that support them.

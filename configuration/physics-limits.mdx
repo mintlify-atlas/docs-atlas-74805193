@@ -1,0 +1,131 @@
+---
+title: "Physics limits: depth, concurrency, and turn budgets"
+description: "Configure Quine's physics limits to control recursion depth, concurrent inference slots, agent count, and execution turn budgets per run."
+---
+
+Physics limits are hard resource ceilings enforced by the Quine runtime across a process tree. They exist because Quine agents can recursively spawn child agents, run concurrently, and consume arbitrary numbers of inference calls — all without any external orchestrator to intervene. Left unconstrained, a runaway agent tree can exhaust API quota, saturate available CPU, or recurse indefinitely. Physics limits let you declare the boundaries of a run and trust that the runtime will stop cleanly at the edge rather than spiral.
+
+All limits default to `0`, which means the check is disabled and the resource is unlimited. Setting any limit to a positive integer activates enforcement. Most limits are enforced via shared semaphore files under `QUINE_DATA_DIR/locks/`, so they apply across the entire process tree — not just the root process.
+
+---
+
+## Recursion depth: `QUINE_MAX_DEPTH` and `QUINE_DEPTH`
+
+Quine agents can spawn child `quine` processes by calling the `fork` tool. Each child receives `QUINE_DEPTH` incremented by one. `QUINE_MAX_DEPTH` caps how deep this nesting can go.
+
+The depth check happens inside `config.Load()`, before any agent work begins:
+
+```go
+// internal/config/config.go
+if c.MaxDepth > 0 && c.Depth >= c.MaxDepth {
+    return nil, ErrDepthExceeded
+}
+```
+
+When a child process is started at a depth that meets or exceeds the limit, it prints to stderr and exits immediately:
+
+```
+quine: max recursion depth exceeded (N/M)
+```
+
+where `N` is the current depth and `M` is the configured maximum.
+
+<ParamField path="QUINE_MAX_DEPTH" type="integer" default="0">
+  Maximum recursion depth. When `QUINE_DEPTH >= QUINE_MAX_DEPTH`, the process exits with code 1 before starting the agent loop. `0` disables the check.
+</ParamField>
+
+<ParamField path="QUINE_DEPTH" type="integer" default="0">
+  The current process's depth in the agent tree. Set automatically by the parent via `ChildEnv()` — incremented by one for each `fork`. The root invocation always starts at depth `0`. Do not set this manually.
+</ParamField>
+
+<Tip>
+Set `QUINE_MAX_DEPTH=1` to allow the root agent to spawn children but prevent those children from spawning further. Set `QUINE_MAX_DEPTH=0` to allow unlimited nesting.
+</Tip>
+
+---
+
+## Agent count: `QUINE_MAX_AGENTS`
+
+`QUINE_MAX_AGENTS` limits the total number of agents that can be simultaneously registered in the process tree. Registration happens via a shared lock file under `QUINE_DATA_DIR/locks/`. When the count is at the ceiling, new child agents wait for a slot to open before proceeding.
+
+<ParamField path="QUINE_MAX_AGENTS" type="integer" default="0">
+  Maximum number of simultaneously registered agents in the process tree. Enforced across all processes sharing the same `QUINE_DATA_DIR`. `0` disables the limit.
+</ParamField>
+
+<Tip>
+`QUINE_MAX_AGENTS=0` means no cap on the number of agents that can be alive at once. This is safe for single-agent runs but can fan out unexpectedly when using `fork` with `mode=race` or `mode=wait` on large task lists.
+</Tip>
+
+---
+
+## Concurrent inference: `QUINE_MAX_CONCURRENT`
+
+`QUINE_MAX_CONCURRENT` limits the number of active LLM API calls in flight at any moment across the process tree. This is distinct from agent count: a single agent makes one inference call per turn, but many agents running concurrently each make their own calls simultaneously.
+
+<ParamField path="QUINE_MAX_CONCURRENT" type="integer" default="0">
+  Maximum number of concurrent LLM inference slots. Enforced via a shared semaphore file under `QUINE_DATA_DIR/locks/`. When the ceiling is reached, additional agents block until an inference slot becomes free. `0` disables the limit.
+</ParamField>
+
+<Tip>
+Use `QUINE_MAX_CONCURRENT` to stay within your provider's rate limits when running large parallel agent trees. For example, `QUINE_MAX_CONCURRENT=4` ensures no more than four simultaneous API calls regardless of how many agents are alive.
+</Tip>
+
+---
+
+## Turn budget: `QUINE_MAX_TURNS` and `QUINE_TURN_EXHAUSTION_POLICY`
+
+`QUINE_MAX_TURNS` sets an execution budget expressed as a count of `sh` tool calls. This gives you a deterministic upper bound on how much a run can do before stopping, regardless of how the agent reasons about its progress.
+
+<ParamField path="QUINE_MAX_TURNS" type="integer" default="0">
+  Execution budget in number of `sh` calls. When the count reaches zero, the behavior is controlled by `QUINE_TURN_EXHAUSTION_POLICY`. `0` means unlimited.
+</ParamField>
+
+<ParamField path="QUINE_TURN_EXHAUSTION_POLICY" type="string" default="hard_fail">
+  Controls what happens when `QUINE_MAX_TURNS` is set and the budget is exhausted. Ignored when `QUINE_MAX_TURNS=0`.
+
+  **`hard_fail`** — the agent terminates immediately when the turn count reaches zero. No additional inference is allowed. This is the safe default and ensures the budget is a hard ceiling.
+
+  **`near_death_exec`** — when the budget is exhausted, the runtime enters a final continuation window where exactly one more inference call is permitted, but only an `exec` tool call is accepted. This gives the agent a chance to call `exec` and restart with a fresh context window before the process exits, preserving mission continuity. All other tool calls in that final turn are rejected.
+
+  ```go
+  // internal/config/config.go
+  func (c *Config) UsesNearDeathContinuation() bool {
+      return c.MaxTurns > 0 && c.TurnExhaustionPolicy == TurnExhaustionNearDeathExec
+  }
+  ```
+</ParamField>
+
+<Note>
+`QUINE_TURN_EXHAUSTION_POLICY` is parsed and validated only when `QUINE_MAX_TURNS > 0`. When turns are unlimited, the policy value is stored as `hard_fail` but has no effect.
+</Note>
+
+---
+
+## Stall detection: `QUINE_STALL_THRESHOLD`
+
+Stall detection monitors whether the agent is making progress toward its goal across successive turns. When the same goal string appears for `QUINE_STALL_THRESHOLD` consecutive turns without forward movement, the runtime emits a `STALL` warning and, if a smart model is configured via `QUINE_SMART_MODEL_ID`, escalates the next inference call to that model.
+
+<ParamField path="QUINE_STALL_THRESHOLD" type="integer" default="5">
+  Number of consecutive turns on the same goal before a `STALL` warning is emitted and escalation is considered. Only meaningful when `QUINE_SMART_MODEL_ID` is set. `0` effectively disables stall detection.
+</ParamField>
+
+---
+
+## What happens when limits are exceeded
+
+| Limit | Trigger | Process behavior |
+|---|---|---|
+| `QUINE_MAX_DEPTH` | `QUINE_DEPTH >= QUINE_MAX_DEPTH` at startup | Exits with code 1, prints `quine: max recursion depth exceeded (N/M)` |
+| `QUINE_MAX_AGENTS` | Agent count at ceiling | New agent blocks until a slot opens |
+| `QUINE_MAX_CONCURRENT` | Inference slot count at ceiling | Agent blocks until a slot opens |
+| `QUINE_MAX_TURNS` + `hard_fail` | Turn count reaches zero | Agent terminates |
+| `QUINE_MAX_TURNS` + `near_death_exec` | Turn count reaches zero | One final `exec`-only inference window; then terminates |
+
+<CardGroup cols={2}>
+  <Card title="Environment variables" icon="list" href="/configuration/environment-variables">
+    Full reference for all QUINE_* variables with types and defaults.
+  </Card>
+  <Card title="Workspace physics" icon="layer-group" href="/configuration/workspace-physics">
+    Overlay filesystem isolation for per-job snapshot and rollback semantics.
+  </Card>
+</CardGroup>

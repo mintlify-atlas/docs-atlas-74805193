@@ -1,0 +1,180 @@
+---
+title: "Process composition: pipes, forks, and child agents"
+description: "How Quine agents compose using Unix pipes and child processes, letting you build multi-agent pipelines without bespoke orchestration graphs."
+---
+
+Quine agents compose the same way Unix programs compose: through pipes and child processes. Because each agent is a real OS process with standard streams and an exit code, you can connect agents with `|`, collect results with shell scripts, or delegate subtasks via the `fork` tool — all without a purpose-built orchestration framework.
+
+## Pipe composition
+
+Any Quine invocation can feed its output as input to another. The stdout of one agent becomes the stdin (material) of the next.
+
+```bash
+# Generate a report, then summarize it
+quine "generate a detailed system health report" | quine "summarize this report in three bullet points"
+
+# Translate a file, then validate the translation
+cat original.txt | quine "translate this text to French" | quine "verify this is valid French and correct any errors"
+
+# Multi-stage data pipeline
+cat data.csv | quine "clean and normalize this CSV" | quine "produce a JSON summary by category"
+```
+
+In each case, the second agent receives the first agent's stdout on `fd 3` and is told by the runtime that material is available via that descriptor. Reads from `fd 3` inside `sh` tool calls consume the stream; partial reads leave the remainder for subsequent calls.
+
+Because the exit code propagates through standard shell pipelines, you can use `&&`, `||`, and `set -o pipefail` to control pipeline behavior on failure:
+
+```bash
+# Abort pipeline if first stage fails
+set -o pipefail
+cat input.txt | quine "extract the key claims" | quine "fact-check each claim"
+```
+
+## Child process delegation: the fork tool
+
+When an agent needs to delegate a subtask to another agent while continuing its own work, it uses the `fork` tool. This spawns one or more child `quine` processes with their own missions, context windows, session IDs, and tapes.
+
+The fork tool supports three execution modes:
+
+| Mode | Behavior |
+|---|---|
+| `race` | Spawn N children; first to exit 0 wins, rest are killed (default) |
+| `wait` | Spawn N children; wait for all to complete, collect all results |
+| `forget` | Spawn N children; return PIDs immediately and continue |
+
+A fork call from the agent's perspective looks like:
+
+```json
+{
+  "tool": "fork",
+  "arguments": {
+    "children": [
+      {"intent": "implement the sorting algorithm", "workspace": "."},
+      {"intent": "write unit tests for the sorting algorithm", "workspace": "."}
+    ],
+    "mode": "wait"
+  }
+}
+```
+
+The parent agent receives a structured result describing what each child did:
+
+```text
+[FORK SWARM] 2 children completed
+
+--- CHILD 0 [exit 0]: "implement the sorting algorithm" @ "." ---
+[STDOUT]
+...
+[STDERR]
+
+--- CHILD 1 [exit 0]: "write unit tests for the sorting algorithm" @ "." ---
+[STDOUT]
+...
+```
+
+For `mode=race`, the result identifies the winner and reports how many children were spawned, how many succeeded, and how many were killed:
+
+```text
+[FORK RACE] child 0 won (2 spawned, 1 succeeded, 1 killed)
+
+--- WINNER [exit 0]: "implement the sorting algorithm" ---
+[STDOUT]
+...
+```
+
+## Depth tracking and limits
+
+The runtime tracks recursion depth across the process tree using `QUINE_DEPTH`. Each forked child inherits `QUINE_DEPTH + 1`. When `QUINE_MAX_DEPTH` is set to a non-zero value, attempting to fork at or beyond the limit is rejected:
+
+```text
+[FORK ERROR] Max recursion depth exceeded (3/3). Cannot spawn child.
+```
+
+```go
+// internal/config/config.go
+MaxDepth int // QUINE_MAX_DEPTH (default 0 = disabled)
+Depth    int // QUINE_DEPTH (default 0)
+```
+
+The runtime enforces this check before spawning:
+
+```go
+// internal/runtime/runtime.go
+if r.cfg.MaxDepth > 0 && r.cfg.Depth+1 >= r.cfg.MaxDepth {
+    // reject fork with error message
+}
+```
+
+## Environment variables for composition
+
+Three environment variables are propagated across process boundaries to support multi-agent coordination:
+
+| Variable | Set by | Purpose |
+|---|---|---|
+| `QUINE_DEPTH` | Runtime, incremented per fork | Current recursion depth in the process tree |
+| `QUINE_MAX_DEPTH` | You | Hard cap on recursion depth (0 = disabled) |
+| `QUINE_PARENT_SESSION` | Runtime, set on fork | Session ID of the spawning parent |
+
+Child processes receive these via `ChildEnv()`:
+
+```go
+// internal/config/config.go
+//
+// ChildEnv returns environment variables for spawning a child process.
+// The child gets QUINE_DEPTH incremented by 1, QUINE_PARENT_SESSION set
+// to the current SessionID, and all other config values inherited.
+//
+// Note: QUINE_SESSION_ID and QUINE_TAPE_ID are intentionally NOT included.
+// Each child process generates its own unique session/tape identity.
+func (c *Config) ChildEnv() ([]string, error) {
+    return c.baseEnv(c.Depth+1, c.SessionID), nil
+}
+```
+
+Agent registry limits (`QUINE_MAX_AGENTS`) and concurrency limits (`QUINE_MAX_CONCURRENT`) are also propagated, so the entire process tree respects the same caps.
+
+## Context seeding for child agents
+
+When a child agent is spawned via `fork`, the parent's current tape is copied to a temporary file and passed to the child via `QUINE_CONTEXT_TAPE`. This gives the child access to the conversation history up to the point of the fork, providing context without requiring the child to re-derive it.
+
+```go
+// internal/tools/fork.go
+//
+// copyTapeForChild copies the current tape file to a temp file that the child
+// can read for context. Returns the path to the temp file.
+```
+
+## The fractal architecture
+
+A Quine process tree is scale-invariant: every node is an identical `quine` binary running the same runtime. There is no distinguished coordinator process, no master/worker distinction, and no special-purpose orchestration code. A single agent, a pipeline of two agents, and a swarm of twenty agents all use the same primitives.
+
+<Note>
+This scale-invariance is what the README calls the "fractal architecture" and the quickstart describes as "a tree of identical processes." The design principle is that composition should not require any code that a single agent does not already have.
+</Note>
+
+The practical consequence: if you can build a two-agent pipeline with pipes, you can build a twenty-agent swarm with `fork`. The same environment variables govern both. The same tape format records both. The same exit code semantics propagate results in both.
+
+## Concurrency and resource limits
+
+To prevent unbounded resource use in swarm scenarios, three limits apply to the entire process tree:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `QUINE_MAX_DEPTH` | `0` (disabled) | Caps recursion depth |
+| `QUINE_MAX_AGENTS` | `0` (disabled) | Caps total registered agents across all forks |
+| `QUINE_MAX_CONCURRENT` | `0` (disabled) | Caps concurrent LLM inference calls |
+
+Fork is all-or-nothing with respect to agent slots: if an agent requests N children but fewer than N slots are available, the entire fork is rejected. There is no partial spawn.
+
+```text
+[FORK ERROR] Insufficient slots. Requested 4, available 2. Release agents or request fewer.
+```
+
+<CardGroup cols={2}>
+  <Card title="POSIX process model" icon="microchip" href="/concepts/posix-process-model">
+    The OS primitives underlying fork, exec, and process trees.
+  </Card>
+  <Card title="Quad-channel protocol" icon="arrows-split-up-and-left" href="/concepts/quad-channel-protocol">
+    How stdin, stdout, stderr, and argv carry information across process boundaries.
+  </Card>
+</CardGroup>

@@ -1,0 +1,116 @@
+---
+title: "Model layer: instructional and emergent tests"
+description: "Instructional tests verify explicit protocol compliance; emergent tests verify discoverability. Both are required to accept new model-facing physics in Quine."
+---
+
+The model layer occupies the top two rungs of Quine's four-layer validation ladder. It is split into two distinct sub-layers—`instructional` and `emergent`—that ask fundamentally different questions about model behavior. Instructional scenarios check whether the model can execute a named protocol correctly when directly coached. Emergent scenarios check whether the environment itself causes the model to discover and use the intended primitive without that coaching. Both are required for new model-facing physics, but they serve different roles.
+
+## Instructional layer
+
+The instructional layer answers: can the model use the protocol correctly when the prompt names the intended primitive?
+
+An instructional scenario is a narrow diagnostic that says "use primitive X." It is useful for regression-checking explicit protocol compliance and for isolating wiring defects—when a feature exists but the model cannot follow an explicit instruction to use it, the instructional layer surfaces that failure.
+
+### Running instructional tests
+
+To run all instructional scenarios:
+
+```bash
+./tests/model/run.sh instructional
+```
+
+To run a single named instructional scenario:
+
+```bash
+./tests/model/run.sh stdin
+```
+
+To run the instructional layer through the canonical validation dispatcher:
+
+```bash
+./tests/validate.sh --change instructional --runtime test_fd4_delivery --instructional stdin
+```
+
+### When to add an instructional scenario
+
+Add or update an instructional scenario when:
+
+- The feature needs an explicit protocol regression check.
+- You need a narrow diagnostic scenario that says "use primitive X."
+- You want to verify tool legibility, explicit protocol compliance, or documented workflow wiring.
+
+<Note>
+Instructional scenarios are diagnostics. A passing instructional layer proves that the model can obey an instruction to call a primitive—it does not prove that the environment rewards the intended primitive naturally. That claim requires the emergent layer.
+</Note>
+
+## Emergent layer
+
+The emergent layer answers: does the environment itself nudge the model toward the intended primitive without direct coaching?
+
+This is the highest acceptance layer for model-facing physics in Quine. An emergent scenario does not name the primitive in the prompt. Instead, it constructs an environment and asks whether the model naturally discovers that the new primitive is the right move. A feature is not accepted as runtime physics on model behavior evidence alone if only the instructional layer passes.
+
+### Running emergent tests
+
+To run all emergent scenarios:
+
+```bash
+./tests/model/run.sh emergent
+```
+
+To run a single named emergent scenario:
+
+```bash
+./tests/model/run.sh stdin-emergent
+```
+
+To run the emergent layer through the canonical validation dispatcher:
+
+```bash
+./tests/validate.sh --change emergent \
+  --runtime test_workspace_overlay_commit \
+  --instructional workspace-shadow \
+  --emergent workspace-shadow-emergent
+```
+
+### When to add an emergent scenario
+
+Add or update an emergent scenario when:
+
+- The real claim is discoverability—that the environment rewards the intended primitive.
+- The feature is being accepted as runtime physics.
+- You want to know whether the environment rewards the intended primitive without direct coaching.
+
+<Warning>
+Prefer emergent pressure over explicit instruction when the claim is about discoverability. Treating an instructional pass as sufficient acceptance for model-facing physics understates the actual validation requirement.
+</Warning>
+
+## The `tests/model/scenarios.toml` registry
+
+All model scenarios—both instructional and emergent—are registered in `tests/model/scenarios.toml`. This file is the source of truth for the model scenario control plane. Prompts, scorer coverage, and baseline run trees must agree with the registry.
+
+<CardGroup cols={2}>
+  <Card title="Scenario registry" icon="list">
+    `tests/model/scenarios.toml` — canonical inventory of all instructional and emergent scenarios
+  </Card>
+  <Card title="Scenario runner" icon="play">
+    `tests/model/run.sh` — executes named scenarios or full-layer sweeps
+  </Card>
+</CardGroup>
+
+## Audit commands
+
+The scenario registry can drift from prompts, scorers, and baseline run trees. Use the audit script to detect and repair that drift:
+
+```bash
+./scripts/check-model-scenarios.sh --strict
+./scripts/check-model-scenarios.sh --strict --require-baselines
+./scripts/check-model-scenarios.sh --prune-run-tree
+```
+
+- `--strict` enforces that every scenario in the registry has a corresponding prompt and scorer.
+- `--require-baselines` additionally enforces that baseline run trees exist for each scenario.
+- `--prune-run-tree` removes run tree artifacts that are no longer referenced by the registry.
+
+<Tip>
+Run `./scripts/check-model-scenarios.sh --strict` after adding or removing scenarios to keep the registry, prompts, scorers, and baselines consistent.
+</Tip>

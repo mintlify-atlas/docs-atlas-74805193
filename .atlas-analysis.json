@@ -1,0 +1,110 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "Quine",
+  "projectDescription": "A POSIX-native runtime that realizes LLM agents as standard OS processes with stdin/stdout/stderr streams, process lifecycle management, and Unix-native composition.",
+  "theme": "luma",
+  "primaryColor": "#7c7c7c",
+  "lightColor": "#0a0a0a",
+  "darkColor": "#c7c7c7",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/posix-process-model",
+              "concepts/quad-channel-protocol",
+              "concepts/tape-and-replay",
+              "concepts/composition"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/environment-variables",
+              "configuration/physics-limits",
+              "configuration/workspace-physics"
+            ]
+          },
+          {
+            "group": "Testing & Validation",
+            "pages": [
+              "testing/overview",
+              "testing/substrate-layer",
+              "testing/runtime-layer",
+              "testing/model-layer"
+            ]
+          },
+          {
+            "group": "Development",
+            "pages": [
+              "development/workflow",
+              "development/architecture",
+              "development/contributing"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Research",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "research/paper",
+              "research/philosophy"
+            ]
+          },
+          {
+            "group": "Experiments",
+            "pages": [
+              "research/experiments/overview",
+              "research/experiments/borges-stigmergy",
+              "research/experiments/mrcr-needle-retrieval"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "POSIX-native agent runtime: each LLM agent runs as a real OS process with PID and standard streams",
+    "Quad-channel protocol: mission via argv, material via stdin, deliverables via stdout, diagnostics via stderr",
+    "Process-native composition: agents chain with Unix pipes and delegate via child processes",
+    "Replayable tape logs: JSONL-backed append-only tape makes runs fully inspectable after the fact",
+    "Linux workspace physics: overlay filesystem isolation for per-job world snapshots and restore",
+    "Zero stdlib-only dependencies: no external frameworks beyond creack/pty and yaml",
+    "Four-layer validation ladder: substrate, runtime, instructional, and emergent test layers",
+    "Self-reproducing: the runtime can output a binary implementation of itself"
+  ],
+  "publicApiSurface": [
+    "quine <mission> — run agent with mission from argv",
+    "echo <text> | quine <mission> — pipe material via stdin",
+    "quine -b <mission> — binary stdin mode, saves to file",
+    "QUINE_MODEL_ID — LLM model identifier",
+    "QUINE_API_TYPE — wire protocol: openai, anthropic, or openai-responses",
+    "QUINE_API_BASE — API base URL",
+    "QUINE_API_KEY — API key",
+    "QUINE_MAX_DEPTH — max recursion depth (0 = disabled)",
+    "QUINE_MAX_AGENTS — max registered agents in process tree",
+    "QUINE_MAX_CONCURRENT — max concurrent inference slots",
+    "QUINE_MAX_TURNS — execution budget in sh calls",
+    "QUINE_TURN_EXHAUSTION_POLICY — hard_fail or near_death_exec",
+    "QUINE_WORKSPACE / QUINE_WORKSPACE_ROOT — Linux overlay workspace physics",
+    "QUINE_DATA_DIR — session log directory (default .quine/)",
+    "QUINE_PROMPT_METAPHOR — off or thermodynamic system-prompt overlay",
+    "QUINE_THINKING_BUDGET — off, low, medium, or high reasoning effort",
+    "QUINE_ANCHOR_MEMORY — enable mark/unfold memory tools",
+    "QUINE_SMART_MODEL_ID — escalation tier model"
+  ]
+}

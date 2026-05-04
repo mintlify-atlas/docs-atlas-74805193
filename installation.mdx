@@ -1,0 +1,108 @@
+---
+title: "Install Quine: go install and building from source"
+description: "Install the Quine binary with go install or compile it from source. Covers Go 1.25.7 version requirements, binary verification, and running the test suite."
+icon: "wrench"
+---
+
+Quine is a single Go binary with no runtime dependencies beyond the standard library. You can install it directly with `go install`, or build it yourself from the source repository. Both methods produce the same `quine` binary.
+
+## Requirements
+
+Quine requires **Go 1.25.7 or higher**. Check your installed version:
+
+```bash
+go version
+```
+
+If you need to upgrade, download the latest release from [go.dev/dl](https://go.dev/dl).
+
+## Install with go install
+
+The fastest way to get the binary on your `$PATH`:
+
+```bash
+go install github.com/kehao95/quine/cmd/quine@latest
+```
+
+This fetches the module, compiles it, and writes the binary to `$GOPATH/bin` (typically `~/go/bin`). Make sure `$GOPATH/bin` is on your `$PATH`.
+
+<Tip>If `quine` is not found after install, add `export PATH="$HOME/go/bin:$PATH"` to your shell profile and reload it.</Tip>
+
+## Build from source
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/kehao95/quine.git
+    cd quine
+    ```
+  </Step>
+
+  <Step title="Build the binary">
+    Compile the CLI entrypoint from `cmd/quine/` and write the output binary to `/tmp/quine`:
+
+    ```bash
+    go build -o /tmp/quine ./cmd/quine/
+    ```
+
+    You can replace `/tmp/quine` with any destination on your `$PATH` (e.g. `/usr/local/bin/quine`).
+  </Step>
+
+  <Step title="Verify the build">
+    Confirm the binary exists and is executable:
+
+    ```bash
+    /tmp/quine --help
+    ```
+
+    You should see the usage output:
+
+    ```text
+    usage: quine [-b] <mission>
+           echo <text> | quine <mission>
+           cat file.bin | quine -b <mission>
+    ```
+  </Step>
+</Steps>
+
+## Verify your installation
+
+After installing via either method, verify the binary is on your `$PATH`:
+
+```bash
+which quine
+quine --help
+```
+
+## Run the test suite
+
+To confirm the build is sound, run the Go test suite from the repository root:
+
+```bash
+go test ./...
+```
+
+All tests are deterministic and run without a live API connection. A passing test suite means the binary is correctly compiled and the core runtime logic is intact.
+
+<Note>End-to-end and model-behavior tests require a configured API key and the `quine` binary on `$PATH`. See the [Testing overview](/testing/overview) for the full validation stack.</Note>
+
+## Module dependencies
+
+Quine's `go.mod` declares three external dependencies. The runtime itself uses only the standard library; these packages are used by tooling and test infrastructure.
+
+| Module | Purpose |
+|---|---|
+| `github.com/creack/pty` | PTY allocation for interactive shell sessions |
+| `golang.org/x/image` | Image processing for multimodal inputs |
+| `gopkg.in/yaml.v3` | YAML parsing for configuration and test fixtures |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Configure your API key and run your first agent task.
+  </Card>
+  <Card title="Configuration reference" icon="sliders" href="/configuration/environment-variables">
+    All environment variables, physics limits, and runtime paths.
+  </Card>
+</CardGroup>

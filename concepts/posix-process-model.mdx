@@ -1,0 +1,95 @@
+---
+title: "POSIX process model: each LLM agent is an OS process"
+description: "How Quine runs each LLM agent as a real POSIX process with PID, standard streams, and OS-managed lifecycle via fork, exec, and exit."
+---
+
+Quine does not wrap LLM calls in a framework-managed loop. Each agent invocation is a real POSIX process: it has a PID assigned by the kernel, inherits standard streams from its parent, holds an open file table, and terminates via the `exit` syscall. The operating system is responsible for scheduling, isolation, and resource accounting — not a custom orchestration layer.
+
+## The mapping
+
+Every concern a conventional agent framework handles in user space maps directly to a POSIX primitive in Quine.
+
+| Agent concern | POSIX primitive |
+|---|---|
+| Agent instance | Process |
+| Communication | `stdin` / `stdout` / `stderr` / pipes |
+| Durable state | Filesystem |
+| Judgment | Exit code |
+| Delegation | Child process |
+| Scheduling | OS scheduler |
+
+This is not just a metaphor. The mapping is structural: a running `quine` binary is the agent, not a data structure inside a larger runtime.
+
+## Process lifecycle: fork, exec, exit
+
+Quine agents follow the same lifecycle as any Unix program.
+
+<Steps>
+  <Step title="fork / exec — agent birth">
+    A new agent is born either by the shell invoking `quine "mission"` directly, or by a running agent calling the `fork` tool, which spawns one or more child `quine` processes. Each child gets `QUINE_DEPTH` incremented by one and `QUINE_PARENT_SESSION` set to the parent's session ID. Child processes generate their own session identity via `processSessionID()` — the parent's `QUINE_SESSION_ID` is intentionally not inherited.
+  </Step>
+
+  <Step title="Turn loop — agent execution">
+    The agent enters a turn loop: call the LLM, interpret the response, execute tool calls, append results to the tape, and repeat. The runtime (`internal/runtime/runtime.go`) drives this loop. The OS scheduler determines when the process runs relative to other processes on the host.
+  </Step>
+
+  <Step title="exec — context metamorphosis">
+    When an agent's context window is approaching exhaustion, it can call the `exec` tool. This triggers `syscall.Exec`, replacing the current process image with a fresh `quine` invocation. The process identity (`QUINE_SESSION_ID`), accumulated wisdom (`QUINE_WISDOM_*`), and original mission (`QUINE_ORIGINAL_INTENT`) survive across the exec boundary. A new tape is opened under the same session directory.
+  </Step>
+
+  <Step title="exit — agent termination">
+    The agent terminates by calling the `exit` tool with `status="success"` or `status="failure"`. This maps to `os.Exit(0)` or `os.Exit(1)`. The exit code is the primary signal propagated back to the parent process — in a pipeline, the parent's tool result carries the child's exit code and captured output.
+  </Step>
+</Steps>
+
+## Why this matters
+
+Most agent stacks build a runtime in user space: a Python class, an async event loop, a named thread, or a long-lived server managing multiple "agents" as in-memory objects. This has costs:
+
+- **No real isolation.** A misbehaving agent corrupts shared state in the same process.
+- **Composition requires bespoke frameworks.** Connecting agents means writing orchestration code.
+- **Failure surfaces are opaque.** Diagnosing a stuck agent requires framework-specific introspection.
+- **Resource accounting is estimated.** CPU and memory usage is approximated, not measured by the kernel.
+
+Quine inherits the answers to all of these from the OS. Process isolation is enforced by the kernel's address space separation. Agent composition uses Unix pipes and `fork`. Failure is visible as a non-zero exit code. Resource accounting uses `top`, `ps`, or any standard profiler.
+
+<Note>
+The OS scheduler is authoritative. When multiple child agents are running concurrently under `fork mode=wait` or `mode=race`, the host kernel decides the interleaving — there is no Quine-level scheduler.
+</Note>
+
+## Session identity
+
+Each process gets a stable session ID derived from its start time and PID lineage:
+
+```go
+// internal/config/config.go
+func processSessionID() string {
+    return fmt.Sprintf("%s_%d_%d",
+        processStartTime.Format("20060102-150405"),
+        os.Getppid(),
+        os.Getpid())
+}
+```
+
+This ID is stable across `exec` (the new process image preserves `QUINE_SESSION_ID` via the environment), and distinct for each forked child (which calls `config.Load()` fresh and generates its own value). The session ID is used to locate tapes, logs, and the agent's synthetic filesystem root under `QUINE_DATA_DIR`.
+
+## Signal handling
+
+The runtime installs handlers for the standard Unix signals.
+
+| Signal | Behavior |
+|---|---|
+| `SIGTERM` | Flush tape to disk, exit with code 143 |
+| `SIGINT` | Forward to active tool subprocess if one is running; otherwise graceful shutdown with code 130 |
+| `SIGALRM` | Enter panic mode — the next turn injects a system override message forcing an immediate `exit` call |
+| `SIGPIPE` | Downstream pipe closed; flush tape and exit with code 141 |
+| `SIGHUP` | Terminal hangup; flush tape and exit with code 129 |
+
+<CardGroup cols={2}>
+  <Card title="Quad-channel protocol" icon="arrows-split-up-and-left" href="/concepts/quad-channel-protocol">
+    How mission, material, deliverables, and diagnostics flow through the four standard channels.
+  </Card>
+  <Card title="Process composition" icon="diagram-project" href="/concepts/composition">
+    Pipes, forks, and child agents — how Quine builds multi-agent pipelines from OS primitives.
+  </Card>
+</CardGroup>

@@ -1,0 +1,49 @@
+---
+title: "Substrate layer: deterministic Go tests"
+description: "Substrate layer: validates deterministic Go correctness—parsing, tape persistence, config loading, and tool argument handling. No live API calls required."
+---
+
+The substrate layer is the foundation of Quine's four-layer validation ladder. It covers all behavior that is deterministic and self-contained: no real model API call is required, and the results should be identical on every run. Passing the substrate layer means that the internal logic of the binary—parsing, tape persistence, config loading, and tool argument handling—has not regressed.
+
+## What the substrate layer tests
+
+The substrate layer answers two questions:
+
+- Did deterministic internal logic break?
+- Did parsing, tape persistence, config loading, or tool argument handling regress?
+
+These are properties of the Go codebase itself. They do not depend on a live model, a running binary, or any external service. If a substrate test fails, the defect is in the code, not in the environment.
+
+## Running the substrate layer
+
+The substrate layer is exercised with the standard Go test command:
+
+```bash
+go test ./...
+```
+
+To run the substrate layer through the canonical validation dispatcher:
+
+```bash
+./tests/validate.sh --change substrate
+```
+
+<Tip>
+Prefer `./tests/validate.sh --change substrate` over bare `go test ./...` during development. The dispatcher prints all four layers before running, keeping the full validation picture visible even when only the substrate layer is required.
+</Tip>
+
+## When to add a Go test
+
+Add or update a Go test when all three of the following are true:
+
+- **The behavior is deterministic.** The test produces the same result on every run with no external dependencies.
+- **No real API call is required.** The test does not need a live model, a running binary, or any network service.
+- **The claim is about substrate correctness.** The behavior being tested is internal logic—parsing, persistence, config, or tool argument handling—not a binary-level contract or model-facing behavior.
+
+<Note>
+If a test requires a live binary execution, observable exit codes, or real model output, it belongs in the runtime or model layers—not the substrate layer. Misclassifying a test into the substrate layer obscures what is actually being validated.
+</Note>
+
+## Core rule
+
+Do not hand off a change after running only `go test ./...` unless the change is honestly substrate-only. Changes that touch the binary boundary, the runtime contract, or any model-facing physics require runtime or model layer validation in addition to the substrate layer. The `./tests/validate.sh` script enforces this by displaying all four layers regardless of which `--change` flag is passed.

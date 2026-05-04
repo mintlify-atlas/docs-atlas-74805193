@@ -1,0 +1,70 @@
+---
+title: "Runtime layer: live binary contract tests"
+description: "Validates live binary contracts—exit codes, fd semantics, tape creation, and workspace behavior—by running the real Quine binary against a live model API."
+---
+
+The runtime layer sits above the substrate layer in Quine's four-layer validation ladder. Where the substrate layer validates deterministic internal logic, the runtime layer validates observable behavior at the binary boundary: exit codes, stdout/stderr separation, fd 3/fd 4 semantics, tape creation, and workspace contracts. These tests require the real binary and run against a live model.
+
+## What the runtime layer tests
+
+The runtime layer answers two questions:
+
+- Does the real binary still behave correctly under live execution?
+- Are exit codes, stdout/stderr separation, fd 3/fd 4 semantics, tape creation, and workspace contracts still intact?
+
+Runtime tests are not about internal implementation details. They are about the contracts that external callers and the model observe at the surface of the binary.
+
+## Running the runtime layer
+
+To run the full runtime contract harness:
+
+```bash
+./tests/runtime/run.sh
+```
+
+To run a single named runtime test:
+
+```bash
+./tests/runtime/run.sh test_exit_success
+```
+
+To run the runtime layer through the canonical validation dispatcher:
+
+```bash
+./tests/validate.sh --change runtime --runtime test_exit_success
+```
+
+<Tip>
+When working on a specific feature, run the targeted runtime test for that feature rather than the full harness. The coverage map at `tests/runtime/COVERAGE_MAP.md` maps runtime features to the specific tests that cover them.
+</Tip>
+
+## Environment profiles
+
+Runtime tests run under one of two canonical environment profiles. The profile determines which OS and model configuration is active during the run.
+
+| Profile | Use for | Notes |
+|---------|---------|-------|
+| `mac-kimi` | Most substrate, runtime, and non-Linux model checks | Default development lane; canonical env is `.env.kimi-oauth` |
+| `linux-kimi` | Sandbox, workspace, and other Linux-only physics | On macOS, runtime workspace checks bridge through Lima `colima` by default; canonical env is `.env.kimi-oauth`, with OAuth config forwarded into guest/root runs via `QUINE_CONFIG_DIR` when needed |
+
+<Note>
+On macOS, workspace tests that require Linux kernel features (overlayfs, mount namespaces, FUSE) bridge into a Lima/`colima` guest automatically. The binary executed inside that guest must be built for Linux, not merely be executable on the host.
+</Note>
+
+For OAuth-backed runs, ensure the token cache is available through `QUINE_CONFIG_DIR`. If a Linux guest or `sudo` path cannot carry that config through, treat it as a harness defect to repair—do not switch the shared default away from OAuth.
+
+## When to add a runtime test
+
+Add or update a runtime test when any of the following apply:
+
+- **The binary boundary matters.** The behavior being tested is observable at the surface of the binary, not in internal logic.
+- **The observable contract matters more than internals.** Exit codes, fd semantics, tape paths, and workspace state are runtime contracts, not substrate claims.
+- **The claim is about live runtime behavior.** The test requires a real binary execution against a live model to be meaningful.
+
+<Warning>
+A passing substrate layer does not substitute for a passing runtime layer when the change touches the binary boundary. Runtime contracts must be validated with the real binary, not inferred from unit tests.
+</Warning>
+
+## Runtime coverage inventory
+
+`tests/runtime/COVERAGE_MAP.md` is the planning surface for runtime coverage. It maps runtime features onto the four validation layers and tracks coverage gaps. When runtime implementation grows, update that map alongside code and tests so every new feature enters the four-layer ladder explicitly.

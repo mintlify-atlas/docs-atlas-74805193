@@ -1,0 +1,213 @@
+---
+title: "Tape logs: recording and replaying every agent run"
+description: "Quine writes every LLM turn to an append-only JSONL tape, making all agent runs fully inspectable, diffable, and replayable after the fact."
+---
+
+Every message exchanged between the runtime and the LLM — system prompt, user input, assistant response, tool calls, tool results, and final outcome — is written to an append-only JSONL file called a tape. Tapes are the durable record of an agent's execution. Because they are ordinary files written in a line-delimited format, you can inspect them with standard Unix tools, tail them live while an agent is running, or replay them in tests without re-invoking the model.
+
+## What is a tape?
+
+A tape is a `.jsonl` file where each line is a JSON object with two fields:
+
+```json
+{"type": "meta", "data": {...}}
+{"type": "message", "data": {...}}
+{"type": "tool_result", "data": {...}}
+{"type": "outcome", "data": {...}}
+```
+
+The `type` field discriminates the payload. The four entry types, in order of appearance in a session:
+
+| Entry type | Written when |
+|---|---|
+| `meta` | Session starts — records session ID, parent session, depth, model ID, and creation timestamp |
+| `message` | Any message is appended to the in-memory tape — system prompt, user message, assistant response, tool result |
+| `tool_result` | A tool completes — carries the full `ToolResult` including `tool_id`, `content`, and `is_error` |
+| `outcome` | Session ends — records exit code, stderr, duration, token counts, turn count, and termination mode |
+
+The `Tape` struct itself is defined in `internal/tape/tape.go`. Its `messages` slice is unexported and append-only: callers use `Append()` to add messages and `Messages()` to get a snapshot copy.
+
+## Directory structure
+
+Tapes are stored under `QUINE_DATA_DIR` (default `.quine/`), organized by session:
+
+```text
+.quine/
+└── tapes/
+    └── <session-id>/
+        ├── 0001.jsonl        # First tape incarnation
+        ├── 0001.log.yaml     # YAML mirror of the same tape
+        ├── 0002.jsonl        # Second tape (after exec)
+        └── 0002.log.yaml
+```
+
+The session ID encodes the process birth time and PID lineage:
+
+```text
+20060102-150405_<ppid>_<pid>
+```
+
+For example: `20250515-143022_12345_67890`.
+
+The tape ID is a zero-padded four-digit counter starting at `0001`, incremented across `exec` incarnations within the same session. A session that never calls `exec` has exactly one tape; a session that calls `exec` twice has three tapes (`0001`, `0002`, `0003`).
+
+## Config paths
+
+The three path helpers in `internal/config/config.go` resolve the canonical location for any tape:
+
+```go
+// TapeDir returns the append-only tape directory for a session.
+// Path: <DataDir>/tapes/<session-id>/
+func (c *Config) TapeDir(sessionID string) string
+
+// TapePath returns the JSONL tape path for a tape incarnation.
+// Path: <DataDir>/tapes/<session-id>/<tape-id>.jsonl
+func (c *Config) TapePath(tapeID string) string
+
+// TapeYAMLPath returns the YAML mirror path for a tape incarnation.
+// Path: <DataDir>/tapes/<session-id>/<tape-id>.log.yaml
+func (c *Config) TapeYAMLPath(tapeID string) string
+```
+
+Passing an empty string to any of these methods uses the current session's IDs from the loaded config.
+
+## YAML mirror files
+
+Every tape entry written to `.jsonl` is simultaneously appended to a `.log.yaml` file in the same directory. Each entry is a YAML document separated by `---`:
+
+```yaml
+---
+type: meta
+data:
+  session_id: 20250515-143022_12345_67890
+  parent_session_id: ""
+  depth: 0
+  model_id: claude-sonnet-4-5-20250929
+  created_at: 1747310422000
+---
+type: message
+data:
+  role: system
+  content: "You are a POSIX process..."
+  timestamp: 1747310422001
+---
+type: message
+data:
+  role: user
+  content: "Begin."
+  timestamp: 1747310422002
+```
+
+The YAML mirror is a human-readable companion to the machine-readable JSONL. It is useful for reading tapes directly without a JSON parser.
+
+## Write semantics
+
+The `Writer` in `internal/tape/persist.go` uses open-write-sync-close semantics: the file is opened, one line is written and fsynced, and the file is closed immediately. The file is never held open between writes.
+
+```go
+// internal/tape/persist.go
+//
+// Writer handles JSONL persistence of a Tape.
+// It uses open-write-close semantics: the file is only held open during
+// each write operation, allowing external tools (tail, panopticon) to
+// read the file freely between writes.
+```
+
+This means you can run `tail -f .quine/tapes/<session>/<tape>.jsonl` on a live session and see each entry as it is written, without interference from file locking.
+
+## Termination modes
+
+The `outcome` entry at the end of a tape records how the session ended via the `termination_mode` field:
+
+| Mode | Meaning |
+|---|---|
+| `exit` | Agent called the `exit` tool |
+| `context_exhaustion` | LLM context window was exhausted |
+| `turn_exhaustion` | `QUINE_MAX_TURNS` limit was reached |
+| `timeout` | Session timed out |
+| `signal` | Process received a termination signal (`SIGTERM`, `SIGPIPE`, etc.) |
+| `exec` | Process replaced itself via the `exec` tool (metamorphosis) |
+
+## Inspecting tapes
+
+Because tapes are JSONL, any standard tool works.
+
+**Stream a live session:**
+
+```bash
+tail -f .quine/tapes/<session-id>/0001.jsonl
+```
+
+**Pretty-print all messages:**
+
+```bash
+cat .quine/tapes/<session-id>/0001.jsonl | jq 'select(.type == "message") | .data'
+```
+
+**Extract the final outcome:**
+
+```bash
+cat .quine/tapes/<session-id>/0001.jsonl | jq 'select(.type == "outcome") | .data'
+```
+
+**Count turns (sh calls):**
+
+```bash
+cat .quine/tapes/<session-id>/0001.jsonl \
+  | jq 'select(.type == "outcome") | .data.turn_count'
+```
+
+**Read all tool calls made during a session:**
+
+```bash
+cat .quine/tapes/<session-id>/0001.jsonl \
+  | jq 'select(.type == "message" and .data.role == "assistant") | .data.tool_calls[]?'
+```
+
+**Read the YAML mirror for readability:**
+
+```bash
+cat .quine/tapes/<session-id>/0001.log.yaml
+```
+
+## Session ID and tape ID
+
+The `SessionID` and `TapeID` are separate identifiers. The session ID is stable for the entire lifetime of a logical agent, including across `exec` calls. The tape ID increments with each new process image under the same session.
+
+```go
+// internal/config/config.go
+
+// SessionID — stable across exec, unique per forked child
+// Default: "<YYYYMMDD-HHMMSS>_<ppid>_<pid>"
+// Can be overridden with QUINE_SESSION_ID
+
+// TapeID — increments per exec incarnation within the same session
+// Default: 4-digit zero-padded counter ("0001", "0002", ...)
+// Can be overridden with QUINE_TAPE_ID
+```
+
+The session ID is auto-generated from process metadata unless `QUINE_SESSION_ID` is set explicitly. The tape ID is computed by scanning the session's tape directory and incrementing the highest existing numeric filename.
+
+## Agent root symlinks
+
+The runtime maintains a synthetic agent root under `QUINE_DATA_DIR/agent/<session-id>/`. The `log/` subdirectory contains symlinks to the current tape files:
+
+```text
+.quine/agent/<session-id>/
+└── log/
+    ├── current.jsonl      → .quine/tapes/<session-id>/<tape-id>.jsonl
+    ├── current.log.yaml   → .quine/tapes/<session-id>/<tape-id>.log.yaml
+    ├── runtime.log        → .quine/<session-id>.log
+    └── tapes/             → .quine/tapes/<session-id>/
+```
+
+These symlinks always point to the current tape incarnation and are updated each time a tape entry is written.
+
+<CardGroup cols={2}>
+  <Card title="POSIX process model" icon="microchip" href="/concepts/posix-process-model">
+    How session IDs and tape IDs relate to OS process identity.
+  </Card>
+  <Card title="Process composition" icon="diagram-project" href="/concepts/composition">
+    How forked child agents produce their own tapes under the parent session's data directory.
+  </Card>
+</CardGroup>

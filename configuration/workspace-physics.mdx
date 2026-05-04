@@ -1,0 +1,108 @@
+---
+title: "Linux workspace physics: overlay filesystem"
+description: "Configure Quine's overlay workspace to isolate file mutations per job, enabling snapshot-and-restore semantics for safe, repeatable agent runs."
+---
+
+Workspace physics give Quine agents a bounded, isolated view of the filesystem. When enabled, all file mutations made during a run are captured in an overlay layer on top of the real directory tree. The underlying files are never touched until the agent deliberately commits its changes. This makes it safe to run multiple agents against the same codebase concurrently, to roll back a failed run without manual cleanup, and to inspect exactly what an agent changed before accepting it. Workspace physics are implemented using the Linux `overlayfs` kernel feature and are available only on Linux hosts.
+
+<Warning>
+Workspace physics require Linux. Attempting to enable them on macOS or any other platform causes `config.Load()` to return an error:
+
+```text
+workspace physics are only supported on Linux
+```
+</Warning>
+
+## How it works
+
+When `QUINE_WORKSPACE_ROOT` or `QUINE_WORKSPACE` is set, Quine marks itself as workspace-enabled and mounts an overlay filesystem over the specified directory. From the agent's perspective, reads and writes behave normally. Writes go into the overlay's upper layer and never reach the lower (real) directory unless the agent explicitly calls a commit primitive. If the run fails or is discarded, the upper layer is simply dropped, leaving the original files untouched.
+
+The overlay state is stored under `QUINE_DATA_DIR/workspaces/<workspace-session>/`. Because `QUINE_DATA_DIR` holds the overlay state, it must be located outside the workspace root — the runtime enforces this at startup.
+
+## Configuration
+
+<ParamField path="QUINE_WORKSPACE" type="string">
+  The current writable workspace scope. This is the directory the agent can read and write. Must be a canonical absolute path and must be a subdirectory of `QUINE_WORKSPACE_ROOT` (or equal to it). When omitted but `QUINE_WORKSPACE_ROOT` is set, Quine defaults the workspace scope to the current working directory if it is inside the root, otherwise to the root itself.
+</ParamField>
+
+<ParamField path="QUINE_WORKSPACE_ROOT" type="string">
+  The stable host boundary for task-visible file operations. Defines the outer envelope of the overlay mount. When set without `QUINE_WORKSPACE`, the root itself becomes the workspace scope. When set without `QUINE_WORKSPACE_ROOT`, the value is used for both.
+</ParamField>
+
+<ParamField path="QUINE_WORKSPACE_BACKEND" type="string" default="overlay">
+  Selects the filesystem backend for workspace isolation. Must be one of:
+
+  - `overlay` — use Linux `overlayfs` to mount a copy-on-write layer over the workspace root. All writes go into the upper layer; the original files are never modified. This is the default and recommended value.
+  - `direct` — no overlay is mounted. The agent reads and writes the real filesystem directly. Useful for debugging or on hosts where `overlayfs` is unavailable.
+</ParamField>
+
+<ParamField path="QUINE_WORKSPACE_REVISION_MODE" type="string" default="restore">
+  Controls which explicit revision primitives are available to the agent.
+
+  - `restore` — exposes `restore_world` semantics, allowing the agent to roll back all mutations to the last committed snapshot. This is the default when workspace physics are enabled.
+  - `none` — revision primitives are not exposed. The overlay still isolates writes, but there is no programmatic rollback mechanism. This is the only permitted value when workspace physics are disabled.
+</ParamField>
+
+<ParamField path="QUINE_WORKSPACE_SESSION" type="string">
+  Stable overlay-state namespace under `QUINE_DATA_DIR/workspaces/`. Shared across `exec` and `fork` boundaries so that all incarnations of an agent within a session operate on the same overlay state. Defaults to `QUINE_SESSION_ID` when not set.
+</ParamField>
+
+## Data directory constraint
+
+<Warning>
+`QUINE_DATA_DIR` must be located **outside** `QUINE_WORKSPACE_ROOT`. The runtime checks this at startup and exits with an error if the constraint is violated:
+
+```text
+QUINE_DATA_DIR "/path/to/.quine" must be outside workspace root "/path/to/project"
+```
+
+The default `QUINE_DATA_DIR=.quine/` is relative to the working directory. If your working directory is inside the workspace root, you must set an explicit `QUINE_DATA_DIR` that points outside the root — for example, a directory under `$HOME`.
+</Warning>
+
+## Example setup
+
+The following example enables overlay workspace physics for a project directory, storing overlay state outside the workspace:
+
+```bash
+export QUINE_MODEL_ID=claude-sonnet-4-5-20250929
+export QUINE_API_TYPE=anthropic
+export QUINE_API_BASE=https://api.anthropic.com
+export QUINE_API_KEY=sk-your-key-here
+
+# Workspace physics
+export QUINE_WORKSPACE_ROOT=/home/user/myproject
+export QUINE_WORKSPACE=/home/user/myproject
+export QUINE_WORKSPACE_BACKEND=overlay
+export QUINE_WORKSPACE_REVISION_MODE=restore
+
+# Data dir must be outside the workspace root
+export QUINE_DATA_DIR=/home/user/.quine-state/
+```
+
+```bash
+source .env
+quine "Refactor the authentication module"
+```
+
+With this configuration the agent sees `/home/user/myproject` as its writable workspace. All file writes are captured in the overlay; the real files under `/home/user/myproject` remain unchanged until a commit is issued.
+
+<Note>
+The `QUINE_WORKSPACE_ROOT` directory must already exist before Quine starts. The runtime checks for the directory at startup and exits with an error if it is missing:
+
+```text
+workspace root "/path/to/project" must exist: ...
+```
+</Note>
+
+## Relationship to session identity
+
+The overlay state namespace (`QUINE_WORKSPACE_SESSION`) defaults to `QUINE_SESSION_ID`. This means that when an agent calls `exec` to restart with a fresh context window, the new process image inherits the same workspace session and continues operating on the same overlay layer. Child agents spawned via `fork` receive their own session IDs and therefore their own independent overlay namespaces, keeping their mutations isolated from the parent.
+
+<CardGroup cols={2}>
+  <Card title="Environment variables" icon="list" href="/configuration/environment-variables">
+    Full reference for all QUINE_* variables with types and defaults.
+  </Card>
+  <Card title="Physics limits" icon="gauge-high" href="/configuration/physics-limits">
+    Depth, concurrency, agent count, and turn budget limits.
+  </Card>
+</CardGroup>

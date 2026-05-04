@@ -1,0 +1,109 @@
+---
+title: "Quine: POSIX-Native LLM Agent Runtime"
+description: "Quine runs LLM agents as real OS processes with standard streams, Unix pipes, and process lifecycle management. No orchestration frameworks required."
+---
+
+Quine is a runtime that realizes LLM agents as native operating system processes. Each agent runs as a standard POSIX process with a PID, standard streams (`stdin`/`stdout`/`stderr`), and lifecycle management through `fork`/`exec`/`exit`. Rather than reimplementing isolation, composition, and resource control at the application layer, Quine inherits these primitives directly from the OS.
+
+```bash
+# Run a single task
+quine "Write a haiku about recursion"
+
+# Pipe material to the agent
+echo "What is 2+2?" | quine "Answer the question"
+
+# Self-reproduction
+./quine "Output a binary that is an implementation of yourself." > q
+chmod +x q
+./q "say hello to the world"
+```
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install Quine, configure your API key, and run your first agent in minutes.
+  </Card>
+  <Card title="Core Concepts" icon="brain" href="/concepts/posix-process-model">
+    Understand the POSIX process model and how Quine uses OS primitives for agent management.
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/configuration/environment-variables">
+    All environment variables, physics limits, and workspace settings explained.
+  </Card>
+  <Card title="Testing & Validation" icon="flask" href="/testing/overview">
+    The four-layer validation ladder: substrate, runtime, instructional, and emergent.
+  </Card>
+</CardGroup>
+
+## Why POSIX processes?
+
+Most agent stacks build a runtime in user space. Quine takes the opposite bet: the operating system already provides the core primitives an agent runtime needs.
+
+| Agent concern | POSIX primitive |
+|---|---|
+| Agent instance | Process |
+| Communication | `stdin` / `stdout` / `stderr` / pipes |
+| Durable state | Filesystem |
+| Judgment | Exit code |
+| Delegation | Child process |
+| Scheduling | OS scheduler |
+
+The result is a runtime that composes with normal Unix tools, keeps failure surfaces legible, and stays close to substrate-level behavior instead of hiding it behind framework abstractions.
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Standard-stream interface" icon="arrows-left-right">
+    Mission via `argv`, material via `stdin`, deliverables via `stdout`, diagnostics via `stderr` — the quad-channel protocol.
+  </Card>
+  <Card title="Process-native composition" icon="diagram-project">
+    Agents chain with pipes and delegate via child processes instead of bespoke orchestration graphs.
+  </Card>
+  <Card title="Replayable tape logs" icon="tape">
+    JSONL-backed append-only tapes make every run fully inspectable after the fact.
+  </Card>
+  <Card title="Linux workspace physics" icon="layer-group">
+    Overlay filesystem isolation gives each job a snapshot of the world, with commit or rollback semantics.
+  </Card>
+  <Card title="Zero framework dependencies" icon="circle-check">
+    stdlib-only Go — no orchestration frameworks, no external dependencies beyond `creack/pty` and `yaml`.
+  </Card>
+  <Card title="Self-reproducing" icon="rotate">
+    The runtime can output a binary implementation of itself, demonstrating full computational autopoiesis.
+  </Card>
+</CardGroup>
+
+## Getting started
+
+<Steps>
+  <Step title="Install Quine">
+    ```bash
+    go install github.com/kehao95/quine/cmd/quine@latest
+    ```
+  </Step>
+  <Step title="Configure your environment">
+    ```bash
+    cp .env.example .env
+    # Edit .env — set QUINE_MODEL_ID, QUINE_API_TYPE, QUINE_API_BASE, QUINE_API_KEY
+    source .env
+    ```
+  </Step>
+  <Step title="Run your first agent">
+    ```bash
+    quine "Write a haiku about recursion"
+    ```
+  </Step>
+</Steps>
+
+See the [Quickstart](/quickstart) for the full setup guide, or dive into [Core Concepts](/concepts/posix-process-model) to understand the design.
+
+## Research
+
+Quine is both a runnable engineering artifact and a research project. The design claims that the right abstraction for an agent is not a chat session or orchestration graph, but a process living under the laws of an operating system.
+
+<CardGroup cols={2}>
+  <Card title="The paper" icon="file-lines" href="/research/paper">
+    Quine: Realizing LLM Agents as Native POSIX Processes — arXiv:2603.18030
+  </Card>
+  <Card title="Philosophy" icon="lightbulb" href="/research/philosophy">
+    The design philosophy behind process-native agents and computational autopoiesis.
+  </Card>
+</CardGroup>

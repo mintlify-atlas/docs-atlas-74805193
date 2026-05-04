@@ -1,0 +1,106 @@
+---
+title: "Quine architecture: runtime substrate overview"
+description: "Repository layout and internal package roles for Quine: the cmd/quine entrypoint, internal substrate packages, and the four-layer validation test stack."
+---
+
+Quine realizes LLM agents as native operating system processes. Each agent runs as a standard POSIX process with a PID, standard streams (`stdin`/`stdout`/`stderr`), and lifecycle management through `fork`/`exec`/`exit`. The repository is organized into a CLI entrypoint, a set of internal substrate packages, and a layered validation stack.
+
+## Repository map
+
+| Path | Role in the project |
+|------|---------------------|
+| `cmd/quine/` | CLI entrypoint for the runtime |
+| `internal/` | Runtime substrate: config, LLM protocols, tools, tape, lifecycle |
+| `tests/` | Unified 4-layer validation control plane |
+| `tests/runtime/` | Live runtime contract tests against the real binary |
+| `tests/model/` | Instructional and emergent model-layer acceptance tests |
+| `experiments/` | Experiment designs, run records, and empirical exploration |
+
+## CLI entrypoint: `cmd/quine/`
+
+`cmd/quine/` is the single CLI entrypoint. It wires together the internal packages and exposes the standard-stream interface: mission via `argv`, material via `stdin`, deliverables via `stdout`, and diagnostics via `stderr`.
+
+```bash
+# Mission via argv, material via stdin
+echo "What is 2+2?" | ./quine "answer the question"
+
+# Agents compose with pipes — no bespoke orchestration graphs
+./quine "summarize this" < input.txt | ./quine "translate to French"
+```
+
+## Internal packages
+
+The `internal/` directory contains the full runtime substrate, split into focused packages.
+
+### `internal/config`
+
+Files: `config.go`, `config_test.go`
+
+Handles all runtime configuration. Reads every `QUINE_*` environment variable and validates them at startup via `config.Load()`. Returns a `Config` struct consumed by the runtime and tools packages.
+
+### `internal/llm`
+
+Files: `codexoauth/`, `kimioauth/`, `protocol/`, `transport/`
+
+Implements the LLM protocol layer — OAuth flows, request/response transport, and provider abstractions. Retry logic lives in `retry.go`. This package is the boundary between the runtime substrate and external model APIs.
+
+### `internal/runtime`
+
+Files: `prompt.go`, `runtime.go`, `semaphore.go`, `system_prompt.md`
+
+The core agent loop. `runtime.go` drives the model interaction cycle. `prompt.go` constructs the agent's system prompt, and `semaphore.go` manages concurrency limits across concurrent agent invocations.
+
+### `internal/tape`
+
+Files: `partition.go`, `persist.go`, `reader.go`, `tape.go`
+
+Tape is Quine's replayable audit log. Every run emits a structured tape that records the full interaction sequence. `persist.go` handles durable writes; `reader.go` handles replay and inspection. Tapes make runs inspectable after the fact without re-executing the model.
+
+### `internal/tools`
+
+Files: `exec.go`, `exit.go`, `fork.go`, `interactive.go`, `memory.go`, `restore_world.go`, `schemas.go`, `tools.go`, `vision.go`, `workspace_physics.go`, `workspace_overlay_linux.go`, `workspace_overlay_unsupported.go`
+
+The tools package implements the agent's action surface. Platform-specific behavior is isolated through build-tagged files:
+
+| File | Platform | Purpose |
+|------|----------|---------|
+| `job_attrs_linux.go` | Linux | Linux-specific process job attributes |
+| `job_attrs_other.go` | non-Linux | Stub for non-Linux platforms |
+| `workspace_overlay_linux.go` | Linux | Overlayfs-backed workspace isolation |
+| `workspace_overlay_unsupported.go` | non-Linux | Unsupported stub |
+
+## Tests layout
+
+The `tests/` directory implements a 4-layer validation stack, with `validate.sh` as the canonical entrypoint.
+
+```
+tests/
+├── validate.sh          # Canonical validation entrypoint
+├── runtime/             # Live contract tests (requires built binary)
+│   ├── main.go
+│   ├── integration_test.go
+│   ├── material_test.go
+│   └── unix_test.go
+└── model/               # Model-layer acceptance tests
+    ├── instructional/   # Explicit protocol compliance checks
+    ├── emergent/        # Physics discoverability scenarios
+    ├── scenarios.toml
+    └── run.sh
+```
+
+<Note>
+  `tests/runtime/` tests run against the real compiled binary. `tests/model/` tests require a configured LLM provider and are split into `instructional` (explicit protocol checks) and `emergent` (discoverability under environmental pressure) scenarios.
+</Note>
+
+## POSIX primitive mapping
+
+Quine maps agent concerns directly to OS primitives rather than reimplementing them in user space.
+
+| Agent concern | POSIX primitive |
+|--------------|-----------------|
+| Agent instance | Process |
+| Communication | `stdin` / `stdout` / `stderr` / pipes |
+| Durable state | Filesystem |
+| Judgment | Exit code |
+| Delegation | Child process |
+| Scheduling | OS scheduler |

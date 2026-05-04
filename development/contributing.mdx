@@ -1,0 +1,117 @@
+---
+title: "Contributing to Quine"
+description: "Practical guide to building Quine from source, running tests, following the validation contract, and preparing changes for the public branch."
+---
+
+Quine is a Go project released under the GPLv2. Contributing means working within a layered validation contract and a dual-repository publication model — the `lab` branch is the private source of truth, while `main` is the curated public surface. This page covers everything needed to go from source to a submittable change.
+
+## Building from source
+
+Install Go (1.21 or later), then build the binary:
+
+```bash
+go build -o /tmp/quine ./cmd/quine/
+```
+
+Configure a provider before running:
+
+```bash
+cp .env.example .env
+# Edit .env with your API credentials
+source .env
+```
+
+Verify the build:
+
+```bash
+echo "What is 2+2?" | /tmp/quine "answer the question"
+```
+
+## Running tests
+
+The deterministic substrate suite requires no live model and is the baseline check for all changes:
+
+```bash
+go test ./...
+```
+
+For the full layered validation stack, use `./tests/validate.sh`. This is the canonical entrypoint after any change — it always prints all four layers.
+
+```bash
+# Substrate changes only
+./tests/validate.sh --change substrate
+
+# Runtime changes
+./tests/validate.sh --change runtime --runtime <test>
+
+# Instructional model changes
+./tests/validate.sh --change instructional --runtime <test> --instructional <scenario>
+
+# Emergent physics changes
+./tests/validate.sh --change emergent --runtime <test> --instructional <scenario> --emergent <scenario>
+```
+
+## Four-layer validation contract
+
+Every change belongs to one of four layers. Validate at the appropriate depth.
+
+<Steps>
+  <Step title="Substrate">
+    Deterministic Go unit tests covering config, LLM protocol, tape, and tools logic. Always run the full suite: `go test ./...`
+  </Step>
+  <Step title="Runtime">
+    Live contract tests under `tests/runtime/` that run against the real compiled binary. Required for any change to `cmd/quine/` or `internal/`.
+  </Step>
+  <Step title="Instructional">
+    Model-layer tests in `tests/model/instructional/` that check whether the agent can execute an explicit protocol correctly. Use for wiring checks on new primitives.
+  </Step>
+  <Step title="Emergent">
+    Model-layer tests in `tests/model/emergent/` that ask whether the environment itself causes the model to discover the intended primitive. This is the highest acceptance layer for model-facing physics.
+  </Step>
+</Steps>
+
+<Tip>
+  For model-layer tests, select scenarios narrowly around the new or changed feature rather than rerunning the whole catalog.
+</Tip>
+
+## Commit and branch workflow
+
+Default to working in `lab`. The `main` branch is a curated public release surface, not a mirror.
+
+```bash
+# All development work lands here first
+git checkout lab
+
+# When preparing a public release, curate selectively
+git checkout main
+```
+
+Before pushing anything that touches public-facing docs or scripts, run the public-surface check:
+
+```bash
+./scripts/check-public-surface.sh
+```
+
+This catches stale path references and policy wording in root-level docs before they reach `public/main`.
+
+<Warning>
+  Verify the target branch and remote before pushing. The same local repository carries two different publication obligations: `origin` points to the private `kehao95/quine-lab` repo, and `public` points to the open-source `kehao95/quine` repo.
+</Warning>
+
+## Failure classification
+
+When a change fails validation, classify the failure before modifying code. Preserve the exact command, env profile, failing run directory or tape path, and a short first-pass diagnosis.
+
+| Bucket | Meaning |
+|--------|---------|
+| `substrate regression` | Deterministic logic is wrong |
+| `runtime regression` | Live binary contract is wrong |
+| `physics legibility` | Feature exists but model does not discover or trust it |
+| `environment mismatch` | Wrong profile, wrong kernel capability, wrong mount context |
+| `model limitation` | Runtime contract may be valid but the chosen model is unstable on that scenario |
+
+## License
+
+Quine is released under the **GPLv2** — the same license as the Linux kernel. This choice asserts that the "physics" of AI agents, like the physics of the OS, must remain common infrastructure.
+
+See [`LICENSE`](https://github.com/kehao95/quine/blob/main/LICENSE) for the full text.

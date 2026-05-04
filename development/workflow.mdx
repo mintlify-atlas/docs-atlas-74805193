@@ -1,0 +1,108 @@
+---
+title: "Development workflow and control plane"
+description: "How Quine classifies, scopes, and validates development work — from environment profiles to the dual-repository publication strategy."
+---
+
+Quine development is not only "write code and run tests." Many changes affect the runtime contract, the model-facing physics, and the broader research control plane. The workflow described here makes agent-driven development legible and repeatable without over-hardcoding one path through the work.
+
+## Development unit contract
+
+Before implementing any task, classify it as a development unit with the following fields. You do not need a separate file for this classification, but you should be able to state it clearly when working.
+
+| Field | Description |
+|-------|-------------|
+| `goal` | What should become true |
+| `layer` | `substrate \| runtime \| instructional \| emergent` |
+| `env_profile` | `mac-kimi \| linux-kimi` |
+| `coordination_model` | `sequential-single-runtime \| concurrent-readers \| concurrent-writers` |
+| `failure_semantics` | `best-effort \| crash-recoverable \| strongly-atomic` |
+| `portability_target` | `current-profile \| named-profiles \| cross-platform` |
+| `acceptance` | Minimum checks that must pass |
+| `artifacts` | Which tapes, test runs, or logs must be preserved |
+| `control_plane_impact` | Which docs, tests, or private research surfaces may now be stale |
+
+## Constraint-first design contract
+
+Before exploring mechanisms, state the minimum guarantee surface the task actually needs. Silent escalation from "must recover after crash" to "must provide strong atomicity" is a common source of overengineering. Use the weakest guarantee that satisfies the task.
+
+<CardGroup cols={3}>
+  <Card title="best-effort" icon="circle">
+    Transient inconsistency is acceptable; no special recovery promise required.
+  </Card>
+  <Card title="crash-recoverable" icon="arrow-rotate-left">
+    Intermediate state is acceptable during execution, but startup recovery must restore coherence.
+  </Card>
+  <Card title="strongly-atomic" icon="shield-check">
+    Intermediate state must not become externally visible.
+  </Card>
+</CardGroup>
+
+<Warning>
+  If a design starts requiring journals, swap indirection, lock protocols, or platform-specific syscalls, first ask whether the stronger guarantee was ever part of the contract.
+</Warning>
+
+Before converging on a mechanism, restate the task as:
+
+```
+goal + coordination_model + failure_semantics + portability_target
+```
+
+If that sentence sounds weaker than the proposed mechanism, the mechanism is probably overbuilt.
+
+## Environment profiles
+
+Quine uses two canonical development profiles. Default to `mac-kimi` unless the feature is Linux-dependent.
+
+| Profile | Use For | Model Default | Notes |
+|---------|---------|---------------|-------|
+| `mac-kimi` | Default development on macOS | `.env.kimi-oauth` | Default for substrate, runtime, and non-Linux physics work |
+| `linux-kimi` | Linux-only runtime and physics features | `.env.kimi-oauth` | Run inside a Linux VM; Lima/`colima` is the default validation backend on macOS |
+
+<Note>
+  Use `linux-kimi` for overlayfs, mount namespaces, FUSE, or other Linux-kernel features. When a macOS host drives a Linux guest, the runtime binary executed inside the guest must be built for Linux, not merely executable on the host.
+</Note>
+
+## Validation contract
+
+`./tests/validate.sh` is the canonical entrypoint after any change. The script always prints all four layers so that higher layers cannot disappear from view.
+
+| Change layer | Minimum validation |
+|--------------|--------------------|
+| `substrate` | `./tests/validate.sh --change substrate` |
+| `runtime` | `./tests/validate.sh --change runtime --runtime <test>` |
+| `instructional` | `./tests/validate.sh --change instructional --runtime <test> --instructional <scenario>` |
+| `emergent` | `./tests/validate.sh --change emergent --runtime <test> --instructional <scenario> --emergent <scenario>` |
+
+For ordinary code tests, prefer running the full deterministic suite. For behavior tests, prefer the smallest relevant scenario set rather than rerunning the whole catalog.
+
+<Tip>
+  The strongest behavior scenario asks: *given this environment, does the model naturally discover that the new primitive is the right move?* — not merely whether the model can obey an instruction to call the primitive.
+</Tip>
+
+## Dual repository strategy
+
+This project uses a private-lab primary branch with a selective public sync model.
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Local Repository                                           │
+│                                                             │
+│  lab ───────────────────────► origin/lab (kehao95/quine-lab)│
+│   │                        (private repo, source of truth)  │
+│   │                                                         │
+│   └── selective sync ─────► main ───────► public/main       │
+│                              (curated)      (public repo)   │
+└─────────────────────────────────────────────────────────────┘
+```
+
+| Remote | URL | Purpose |
+|--------|-----|---------|
+| `public` | `git@github.com:kehao95/quine.git` | Open-source release |
+| `origin` | `git@github.com:kehao95/quine-lab.git` | Private lab with experiments |
+
+| Branch | Contains | Push To |
+|--------|----------|---------|
+| `lab` | Runtime work, experiments, private research materials, `.beads/`, `AGENTS.md` | `origin/lab` |
+| `main` | Runtime code, tests, and root docs; experiments remain curated separately | `public/main` |
+
+Default to working in `lab` unless the task is explicitly about the public branch. Treat `main` as a curated release surface, not a mirror of `lab`. When touching public-surface control-plane docs, run `./scripts/check-public-surface.sh` to catch stale path and policy wording.

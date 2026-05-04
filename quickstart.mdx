@@ -1,81 +1,128 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
-icon: 'rocket'
+title: "Quickstart: install, configure, and run your agent"
+description: "Install Quine, set the four required environment variables, and run your first LLM agent task. No config files or frameworks needed."
+icon: "rocket"
 ---
 
-## Get started in three steps
+Quine runs LLM agents as native POSIX processes. This guide walks you through installing the binary, setting the four required environment variables, and running your first agent task. The whole setup takes under five minutes.
 
-Get your documentation site running locally and make your first customization.
+<Steps>
+  <Step title="Install Quine">
+    Install the `quine` binary using `go install`. This fetches the latest release and places the binary in your `$GOPATH/bin`.
 
-### Step 1: Set up your local environment
+    ```bash
+    go install github.com/kehao95/quine/cmd/quine@latest
+    ```
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+    <Note>Go 1.25.7 or higher is required. Run `go version` to check. See [Installing Quine](/installation) for alternative install methods including building from source.</Note>
+  </Step>
 
-### Step 2: Deploy your changes
+  <Step title="Configure your environment">
+    Quine is configured entirely through environment variables — no config files, no CLI flags. Copy the example env file and fill in your values.
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    ```bash
+    cp .env.example .env
+    # Edit .env — set your model, API type, base URL, and key
+    source .env
+    ```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    <Warning>Every line in your `.env` must start with `export`. Without `export`, `source .env` sets variables only in the current shell and child processes won't inherit them.</Warning>
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    Four variables are required. All others are optional.
 
-### Step 3: Go live
+    | Variable | Description |
+    |---|---|
+    | `QUINE_MODEL_ID` | Model name sent to the API (e.g. `claude-sonnet-4-5-20250929`) |
+    | `QUINE_API_TYPE` | Wire protocol: `openai`, `anthropic`, or `openai-responses` |
+    | `QUINE_API_BASE` | API base URL (e.g. `https://api.anthropic.com`) |
+    | `QUINE_API_KEY` | API key. Use `codex-oauth` to trigger the OAuth flow for Codex. |
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    A minimal `.env` for Anthropic looks like this:
+
+    ```bash
+    export QUINE_MODEL_ID=claude-sonnet-4-5-20250929
+    export QUINE_API_TYPE=anthropic
+    export QUINE_API_BASE=https://api.anthropic.com
+    export QUINE_API_KEY=sk-your-key-here
+    ```
+
+    To use the OpenAI Responses API with Codex OAuth instead:
+
+    ```bash
+    export QUINE_MODEL_ID=gpt-5.1-codex-mini
+    export QUINE_API_TYPE=openai-responses
+    export QUINE_API_BASE=https://chatgpt.com/backend-api/codex
+    export QUINE_API_KEY=codex-oauth
+    export QUINE_CONFIG_DIR="$HOME/.config/quine"
+    ```
+  </Step>
+
+  <Step title="Run your first agent">
+    Pass a mission as a positional argument. The agent reads your mission from `argv`, executes shell commands, and writes its deliverable to `stdout`.
+
+    ```bash
+    # Run a single task
+    quine "Write a haiku about recursion"
+
+    # Pipe input as material
+    echo "What is 2+2?" | quine "Answer the question"
+    ```
+
+    The agent can read and write files, run shell commands, and spawn child agents. It calls `exit` when the mission is complete — the runtime does not impose an external stop condition.
+  </Step>
+</Steps>
+
+## Optional environment variables
+
+Beyond the four required variables, Quine exposes three groups of optional controls.
+
+**Physics limits** — hard caps on resource use. Set to `0` to disable (the default).
+
+| Variable | Default | Description |
+|---|---|---|
+| `QUINE_MAX_DEPTH` | `0` | Max recursion depth for spawned child agents |
+| `QUINE_MAX_AGENTS` | `0` | Max total agents registered in a process tree |
+| `QUINE_MAX_CONCURRENT` | `0` | Max concurrent inference slots |
+| `QUINE_MAX_TURNS` | `0` | Execution budget in number of `sh` calls |
+
+**Budget and prompt policies**
+
+| Variable | Default | Description |
+|---|---|---|
+| `QUINE_TURN_EXHAUSTION_POLICY` | `hard_fail` | Behavior when `QUINE_MAX_TURNS` is reached: `hard_fail` or `near_death_exec` |
+| `QUINE_PROMPT_METAPHOR` | `off` | System-prompt overlay: `off` or `thermodynamic` |
+
+**Runtime context and paths**
+
+| Variable | Default | Description |
+|---|---|---|
+| `QUINE_CONTEXT_WINDOW` | `128000` | Context window size in tokens |
+| `QUINE_DATA_DIR` | `.quine/` | Session log directory |
+| `QUINE_CONFIG_DIR` | `~/.config/quine/` | Config directory for OAuth tokens |
+
+## Design principles
+
+Quine's behavior follows directly from five principles.
+
+- **Zero external dependencies** — the runtime uses the Go standard library only
+- **Everything is an environment variable** — no flags, no config files, no magic
+- **The agent owns its lifecycle** — the agent calls `exit`, not the runtime
+- **Unix is the API** — pipes, processes, and files are the coordination primitives
+- **Fractal architecture** — a tree of identical processes, scale-invariant
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Installation options" icon="wrench" href="/installation">
+    Build from source, verify your binary, and run the test suite.
+  </Card>
+  <Card title="Core concepts" icon="brain" href="/concepts/posix-process-model">
+    Understand the POSIX process model and quad-channel protocol.
+  </Card>
+  <Card title="Configuration reference" icon="sliders" href="/configuration/environment-variables">
+    Every environment variable explained with accepted values and defaults.
+  </Card>
+  <Card title="Testing & validation" icon="flask" href="/testing/overview">
+    Run deterministic Go tests and live runtime checks.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

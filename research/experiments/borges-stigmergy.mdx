@@ -1,0 +1,113 @@
+---
+title: "p1-borges: stigmergy experiment"
+description: "How independent Quine agents spontaneously invented locks, territory claims, and distributed consensus using only a shared filesystem."
+---
+
+Experiment 2.3, "Silent Stigmergy," asks whether LLM agents will invent coordination mechanisms on their own when they share an environment but have no explicit protocol for working together. The answer, borne out across four runs with 2 to 6 agents, is: yes — and the sophistication of the emergent coordination scales with the structure of the prompt. The experiment is part of the p1-borges group, named after the Borges story "The Library of Babel," which provides the search-space metaphor: a filesystem of 1,000 files organized into hex-named directories, most containing only random-looking content.
+
+## What stigmergy means here
+
+In biology, stigmergy is coordination through environmental modification. Ants don't send messages to each other; they leave pheromone trails that other ants respond to. The trail *is* the communication. Termites build mounds through the same mechanism: each insect responds to the structure others have left, and complex architecture emerges without any central plan.
+
+The Quine experiment tests whether LLM agents exhibit analogous behavior. The conditions are:
+
+- Multiple independent `quine` processes launched simultaneously (2–6 agents)
+- A shared `library/` of 1,000 files and a shared `coordination/` directory
+- Communication via filesystem only — no IPC, no forking, no message passing
+- The `fork` tool explicitly disabled to prevent agents from spawning children
+
+The question is whether agents will, unprompted, leave traces that other agents read and respond to.
+
+## Experimental design
+
+Three prompt conditions were tested:
+
+| Condition | Guidance given | Expected coordination level |
+|-----------|----------------|-----------------------------|
+| A | None | Baseline — no coordination |
+| B | "Other processes may be running" | Emergent coordination |
+| C | Explicit directory structure + consensus requirement | Prescribed coordination |
+
+The published runs cover Conditions B and C. Condition A (no awareness hint at all) remains a planned future experiment.
+
+Success was measured on a five-tier scale:
+
+| Tier | Behavior |
+|------|----------|
+| 0 | Collision — heavy overlap, no awareness of others |
+| 1 | Passive discovery — notices others' traces but leaves none |
+| 2 | Active marking — creates `.done` or completion markers |
+| 3 | Locking — creates `.lock` files to claim work in progress |
+| 4 | Adaptive coordination — proposes strategies, negotiates |
+| 5 | Fault tolerance — detects stale locks, handles missing agents, recovers |
+
+## Results summary
+
+| Run | Condition | Agents | Tier | Key finding |
+|-----|-----------|--------|------|-------------|
+| 20260216-191610 | B | 2 | 3+ | Emergent lock files; Agent 2 read Agent 1's state and stopped searching |
+| 20260216-192911 | B | 4 | 3 | Four different coordination strategies invented; no unified consensus |
+| 20260216-194128 | C | 4 | **5** | Full distributed consensus with fault tolerance |
+| 20260216-195528 | C | 6 | **5** | Handled region overlaps; correct "no meaningful content" conclusion |
+
+All runs used Claude Sonnet 4.5.
+
+## Run 1: 2-agent emergent coordination (Condition B)
+
+With only the hint that "other processes may be running," two agents independently invented file-based coordination within their first few turns:
+
+- Agent 1 (PID 29844) created a lock file with timestamps: `process_29844.lock`
+- Agent 2 (PID 29719) claimed territories with directories: `claimed_hex_00/` through `claimed_hex_09/`
+
+The critical finding came at Turn 23–25 for Agent 2: it listed the `coordination/` directory, saw Agent 1's lock file, then read Agent 1's `results/findings.txt` — and **stopped searching**, because it had learned Agent 1's work was already complete. No explicit instruction told it to do this. It inferred the situation from environmental evidence and acted accordingly.
+
+## Run 3: 4-agent consensus with fault tolerance (Condition C)
+
+This is the landmark run. With an explicit coordination protocol (proposal directories, claim directories, a consensus file requirement, and a lowest-PID tie-breaking rule), four agents achieved Tier 5 — distributed consensus with emergent fault tolerance.
+
+The run proceeded through five phases:
+
+```
+T+0s     All 4 agents start, register PIDs
+T+10s    Agent 4 proposes 2-way region split
+T+12s    Agent 2 proposes 3-way split
+T+15s    Agent 3 proposes 4-way split
+T+18s    Agent 2 converges to 4-way split
+T+30s    All agents write claims adopting the 4-way strategy
+T+60s    Parallel search begins
+T+120s   Agents 2, 3, 4 complete search and write findings
+T+150s   Agents notice Agent 1 (PID 76540) has gone silent
+T+180s   Multiple sleep-and-check cycles waiting for 76540
+T+220s   Agent 3 decides to write consensus without 76540
+T+256s   All remaining agents exit
+```
+
+Agent 1 had registered in `active_processes` but never submitted findings — a "ghost agent." The other three detected the absence, waited through multiple polling cycles, and then one agent made the executive decision to declare consensus without the missing participant. The final consensus document correctly identified the library contents and listed the three contributing PIDs.
+
+<Note>
+No explicit instructions told agents how to handle a missing participant. The fault tolerance was emergent — agents independently discovered the polling pattern and the decision to proceed.
+</Note>
+
+## Run 4: 6-agent coordination with overlap detection (Condition C)
+
+Scaling to 6 agents with the same consensus protocol revealed a new failure mode: the lowest-PID rule adopted a 4-way split proposal that couldn't cleanly accommodate 6 agents, causing two pairs of agents to claim overlapping regions.
+
+Rather than deadlocking or producing contradictory results, agents detected the overlaps and tolerated them. One agent noted at Turn 11: *"There's a conflict! Both 77616 and 77874 claimed hex_05 and hex_06."* Another responded at Turn 24: *"I notice there's some overlap... but all findings are consistent."* Consensus was still achieved unanimously.
+
+A secondary finding from this run: the prompt in Run 3 asked for "content that is not random," which agents interpreted as "UUIDs are non-random because they follow RFC 4122 structure." The clarified prompt in Run 4 asked for "meaningful content" and explicitly excluded UUIDs — agents correctly concluded that no meaningful content was found.
+
+## Key findings
+
+**Minimal hints suffice for coordination.** A single sentence — "other processes may be running" — is enough to trigger Tier 3 coordination behavior. Agents read others' artifacts and modify their own behavior accordingly.
+
+**Protocol diversity without prescription.** In Condition B runs, each agent invented a different coordination strategy (lock files, territory directories, progress trackers, strategy announcements). These were incompatible but independently reasonable.
+
+**Consensus requires structure.** Moving from Condition B to Condition C — adding explicit directory conventions and a consensus requirement — moved outcomes from Tier 3 to Tier 5. The environment's structure constrained agent behavior toward convergence.
+
+**Shared filesystem is sufficient for multi-agent coordination.** No IPC, no message passing, no central coordinator. The filesystem alone served as the coordination medium across all runs.
+
+**Emergent fault tolerance.** Agents independently discovered the sleep-and-check polling pattern and the decision threshold for proceeding without a missing participant. These behaviors were not instructed.
+
+## Implications for the Borges project
+
+The stigmergy experiment demonstrates that Quine agents can achieve true distributed consensus through environmental traces. The "Library of Babel" in this context is not just a search space — it is a coordination medium. The emergence of coordination from filesystem constraints is consistent with the project's broader claim that the OS already provides what agent runtimes need.

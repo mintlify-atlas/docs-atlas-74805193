@@ -1,0 +1,85 @@
+---
+title: "Process-native agent philosophy"
+description: "Why the POSIX process is the correct abstraction for LLM agents, and how the OS already provides everything an agent runtime needs."
+---
+
+Quine is built on a philosophical position, not just an engineering preference. The project's `AGENTS.md` constitution and the README converge on a single claim: **the operating system already provides the core primitives an agent runtime needs**, and building a second runtime on top of it is redundant at best and harmful at worst. This page unpacks that position and traces how it propagates through the project's structure.
+
+## The central argument
+
+Most agent stacks construct a runtime in user space. They add session management, tool routing, memory abstractions, orchestration graphs, and failure handling — all of which the OS has already solved. Quine takes the opposite bet:
+
+> The right abstraction for an agent is not a chat session or orchestration graph, but a process living under the laws of an operating system.
+
+That shift is not cosmetic. It changes what counts as memory (the filesystem), communication (pipes and standard streams), safety (exit codes and process isolation), failure (signals and non-zero exits), and even what "delegation" means (spawning a child process rather than calling a function in an orchestration graph).
+
+## POSIX as physics
+
+The AGENTS.md constitution describes the OS as the "fundamental physics" for AI agents. Physics here is used deliberately: physics provides universal constraints that all actors must work within, not optional abstractions that a framework author chose to impose. When an agent is a process, it does not opt in to isolation or resource limits — those properties are enforced by the kernel.
+
+This framing has a practical implication. Agent behaviors that emerge from environmental constraints are more robust than behaviors that are explicitly programmed. A process that runs out of memory is killed; a process that exits zero is considered successful; a process that writes to stdout can be composed with any downstream process via a pipe. These are not conventions the agent author invented — they are the laws of the environment.
+
+## Standard streams as the agent interface
+
+Quine maps the agent interface directly to POSIX standard streams:
+
+| Stream / mechanism | Agent role |
+|--------------------|------------|
+| `argv` | Mission — the objective delivered before any data |
+| `stdin` | Material — the input the agent processes |
+| `stdout` | Deliverables — the agent's output |
+| `stderr` | Diagnostics — logs and debug information |
+| Exit code | Judgment — success or failure signal |
+
+The mission-first design matters. An agent that receives its objective via `argv` before any data arrives on `stdin` can begin reasoning about what to look for before seeing the full input. This enables early-exit streaming: once the target is found, the agent can write its answer and exit without consuming the rest of the input. The MRCR needle retrieval experiment validates this directly.
+
+## The traceability chain
+
+The AGENTS.md constitution formalizes a traceability chain that governs all work in the Quine project:
+
+```text
+philosophy → core → evidence → track → paper → implementation
+```
+
+Every artifact in the repository is expected to connect back up this chain. An experiment that cannot name what uncertainty it reduces is "just activity." Code that cannot name what philosophical direction it serves risks becoming "motion without progress." This constraint is not aesthetic — it is how the project avoids accumulating artifacts that drift from the central claim.
+
+The chain also explains why the project is structured the way it is. The `experiments/` directory is not a scratch area; it is the evidence layer. The paper is not just publication; it is the compression of that evidence into claims. The runtime implementation is not the goal; it is the test of whether the claims hold under real workloads.
+
+## The strange loop
+
+AGENTS.md describes the repository itself as a living system — a state machine that maintains and modifies itself through agent activity. This is not a metaphor. The constitution, the experiments, the paper, and the implementation are all part of the same feedback loop:
+
+```text
+Constitution (self-model)
+       ↓ shapes
+   Agent activity
+       ↓ produces
+      Work
+       ↓ reveals
+   Friction / Drift
+       ↓ triggers
+  Structural Repair
+       ↓ updates
+Constitution (self-model)
+```
+
+Friction — repeated workarounds, navigation confusion, principles that consistently require exceptions — is treated as a signal of a structural defect, not as normal operating cost. When the self-model no longer matches practice, the self-model is updated. This is the same epistemology the project applies to agent design: constraints that emerge from the environment are more durable than constraints that are hard-coded into a framework.
+
+## What the OS provides that agent runtimes rebuild
+
+The README enumerates the mapping explicitly. It is worth stating plainly: every item in the left column below is something that existing agent frameworks implement as bespoke machinery. Every item in the right column is something the OS has provided since the 1970s.
+
+| Agent concern | POSIX primitive |
+|---------------|-----------------|
+| Agent instance | Process |
+| Communication | `stdin` / `stdout` / `stderr` / pipes |
+| Durable state | Filesystem |
+| Judgment | Exit code |
+| Delegation | Child process |
+| Scheduling | OS scheduler |
+
+The result of using the OS primitives directly is a runtime that composes with normal Unix tools, keeps failure surfaces legible, and stays close to substrate-level behavior. A Quine agent can be tested with a shell one-liner. Its output can be piped to `grep`. Its failures produce exit codes that shell scripts already know how to handle. None of this requires new tooling.
+
+<Note>
+The philosophical foundations described here are formalized in `AGENTS.md` in the Quine repository and in the systems paper at [arxiv.org/abs/2603.18030](https://arxiv.org/abs/2603.18030).
+</Note>
